@@ -31,7 +31,9 @@ ARG TARGETARCH
 RUN case "${TARGETARCH:-amd64}" in arm64) rid=linux-arm64 ;; *) rid=linux-x64 ;; esac \
     && find /app/publish/runtimes -mindepth 1 -maxdepth 1 -type d ! -name "$rid" -exec rm -rf {} +
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
+# Ubuntu 26.04 with OpenSSL 3.5: outbound TLS offers hybrid post-quantum key exchange (X25519MLKEM768), and
+# .NET's ML-KEM and ML-DSA work. The default 10.0 tag is Ubuntu 24.04 with OpenSSL 3.0, which has neither.
+FROM mcr.microsoft.com/dotnet/aspnet:10.0-resolute AS runtime
 WORKDIR /app
 COPY --from=build /app/publish .
 
