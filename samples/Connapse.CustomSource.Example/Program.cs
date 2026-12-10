@@ -21,8 +21,17 @@ builder.Services.AddSingleton<ChangeJournal>();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<LinkStore>();
 builder.Services.AddSingleton<AccessPolicy>();
+builder.Services.AddHttpClient();
+builder.Services.AddSingleton<SignatureKeySet>();
 
 WebApplication app = builder.Build();
+
+// The signature filter hashes the body after the endpoint has read it, so the body must be readable twice.
+app.Use((context, next) =>
+{
+    context.Request.EnableBuffering();
+    return next(context);
+});
 
 app.MapContentEndpoints();
 app.MapPermissionEndpoints();

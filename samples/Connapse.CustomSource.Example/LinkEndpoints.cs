@@ -23,7 +23,7 @@ public static class LinkEndpoints
         app.MapPost("/link", StartLink);
         app.MapPost("/link/complete", CompleteLink);
 
-        RouteGroupBuilder links = app.MapGroup("/v1/links").AddEndpointFilter<BearerTokenFilter>();
+        RouteGroupBuilder links = app.MapGroup("/v1/links").AddEndpointFilter<BearerTokenFilter>().AddEndpointFilter<RequestSignatureFilter>();
         links.MapPost("/confirm", Confirm);
         links.MapGet("/{connapseUserId}", Status);
         links.MapDelete("/{connapseUserId}", Unlink);

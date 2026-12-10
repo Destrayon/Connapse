@@ -266,6 +266,45 @@ a provider whose server does not answer them.
 Connapse keeps no record of who linked. If an administrator deletes the custom provider or points it at a
 different address, the links in the old source server stay there; clearing them is up to whoever runs it.
 
+## Request signatures — optional
+
+A deployment can sign each request it sends to your source server, so that you can refuse a request that did not
+come from it even when the bearer token leaks. Self-hosted Connapse does not sign; a deployment that signs tells
+you the address of its public keys. The signatures use HTTP Message Signatures
+([RFC 9421](https://www.rfc-editor.org/rfc/rfc9421)).
+
+A signed request has two labelled signatures in the `Signature-Input` and `Signature` headers:
+
+| Label | Algorithm | Key in the key set |
+|---|---|---|
+| `connapse-pq` | ML-DSA-65 ([FIPS 204](https://csrc.nist.gov/pubs/fips/204/final)), safe against a quantum computer | `"kty": "AKP"`, `"alg": "ML-DSA-65"`, raw public key in `pub` ([RFC 9964](https://www.rfc-editor.org/rfc/rfc9964)) |
+| `connapse` | ECDSA P-256 with SHA-256, `alg="ecdsa-p256-sha256"` | `"kty": "EC"`, `"crv": "P-256"`, `"alg": "ES256"` |
+
+Verify one of them. Use `connapse-pq` when your platform has ML-DSA (.NET 10 on OpenSSL 3.5 or later, for
+example); a verifier that knows only `connapse` keeps working. The `connapse` member is always the last member of
+each header.
+
+To verify the signature with label `L`:
+
+1. Find member `L` in `Signature-Input` and in `Signature` (Structured Fields dictionaries,
+   [RFC 8941](https://www.rfc-editor.org/rfc/rfc8941)).
+2. Check the parameters: `tag="connapse-custom-source"`; `created` is not older than about five minutes; the
+   `nonce` was not used before in that time.
+3. Check the covered components: `"@method"` and `"@target-uri"` always, and `"content-digest"` when the request
+   has a body. Compute `sha-256=:<base64 of the body's SHA-256>:` and compare it with `Content-Digest`
+   ([RFC 9530](https://www.rfc-editor.org/rfc/rfc9530)). `@target-uri` is the full URL that the deployment called;
+   behind a proxy, use your public address.
+4. Build the signature base: one line `"<component>": <value>` for each covered component, in the listed order,
+   then `"@signature-params": ` followed by the member's value from `Signature-Input`, as sent. Lines end with `\n`;
+   the last line has no line end.
+5. Get the key whose `kid` is the `keyid` parameter from the key set. The key's type selects the algorithm. Verify
+   the bytes between the colons of the `Signature` member against the base (ASCII). For ECDSA the signature is
+   `r || s`, 64 bytes. For ML-DSA the context is empty.
+
+Read the key set again when a request names a `keyid` that you do not have, so a key rotation needs no restart.
+Refuse a request that fails any step with `401`. The example server does all of this in `RequestSignatureFilter`
+when you set `signature_keys` in `example.json`.
+
 ## Testing your source server
 
 The example server in `samples/Connapse.CustomSource.Example` implements every capability, and

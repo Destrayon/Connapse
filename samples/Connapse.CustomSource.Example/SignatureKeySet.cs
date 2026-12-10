@@ -1,0 +1,128 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+
+namespace Connapse.CustomSource.Example;
+
+/// <summary>One public key from the deployment's key set: ECDSA P-256 (<c>kty: EC</c>) or ML-DSA-65 (<c>kty: AKP</c>).</summary>
+public sealed class SignatureKey : IDisposable
+{
+    private readonly ECDsa? _ec;
+    private readonly MLDsa? _pq;
+
+    private SignatureKey(string keyId, ECDsa? ec, MLDsa? pq) => (KeyId, _ec, _pq) = (keyId, ec, pq);
+
+    public string KeyId { get; }
+
+    /// <summary>
+    /// Verifies <paramref name="signature"/> over <paramref name="signatureBase"/>. The key decides the algorithm. An
+    /// <c>alg</c> parameter in the request, when there is one, must agree with the key.
+    /// </summary>
+    public bool Verify(byte[] signatureBase, byte[] signature, string? alg)
+    {
+        if (_ec is not null)
+            return alg is null or "ecdsa-p256-sha256"
+                && _ec.VerifyData(signatureBase, signature, HashAlgorithmName.SHA256);
+        return alg is null && _pq!.VerifyData(signatureBase, signature);
+    }
+
+    /// <summary>The key in a JWK, or null for a key type, curve or algorithm this example does not accept.</summary>
+    public static SignatureKey? FromJwk(JsonElement jwk)
+    {
+        if (!jwk.TryGetProperty("kid", out JsonElement kid) || kid.GetString() is not { Length: > 0 } keyId)
+            return null;
+        string? kty = jwk.TryGetProperty("kty", out JsonElement t) ? t.GetString() : null;
+        string? alg = jwk.TryGetProperty("alg", out JsonElement a) ? a.GetString() : null;
+
+        if (kty == "EC" && alg is null or "ES256"
+            && jwk.TryGetProperty("crv", out JsonElement crv) && crv.GetString() == "P-256"
+            && jwk.TryGetProperty("x", out JsonElement x) && jwk.TryGetProperty("y", out JsonElement y))
+        {
+            return new SignatureKey(keyId, ECDsa.Create(new ECParameters
+            {
+                Curve = ECCurve.NamedCurves.nistP256,
+                Q = new ECPoint { X = Base64UrlDecode(x.GetString()!), Y = Base64UrlDecode(y.GetString()!) },
+            }), null);
+        }
+
+        // ML-DSA needs OpenSSL 3.5 or later on Linux; without it the key is skipped, not trusted.
+        if (kty == "AKP" && alg == "ML-DSA-65" && MLDsa.IsSupported && jwk.TryGetProperty("pub", out JsonElement pub))
+            return new SignatureKey(keyId, null, MLDsa.ImportMLDsaPublicKey(MLDsaAlgorithm.MLDsa65, Base64UrlDecode(pub.GetString()!)));
+
+        return null;
+    }
+
+    public void Dispose()
+    {
+        _ec?.Dispose();
+        _pq?.Dispose();
+    }
+
+    private static byte[] Base64UrlDecode(string value)
+    {
+        string padded = value.Replace('-', '+').Replace('_', '/');
+        return Convert.FromBase64String(padded.PadRight(padded.Length + ((4 - (padded.Length % 4)) % 4), '='));
+    }
+}
+
+/// <summary>
+/// The deployment's public keys, read from <see cref="ExampleConfig.SignatureKeys"/>: an <c>https://</c> or
+/// <c>http://</c> URL of a JSON Web Key Set, or a path to a local copy. A URL is read again after ten minutes, and at
+/// once (at most every minute) when a request names a key ID the set does not have, so a key rotation needs no restart.
+/// </summary>
+public sealed class SignatureKeySet(ExampleConfig config, IHttpClientFactory httpClients, TimeProvider time, ILogger<SignatureKeySet> logger)
+{
+    private static readonly TimeSpan MaxAge = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan MinRefresh = TimeSpan.FromMinutes(1);
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    private Dictionary<string, SignatureKey> _keys = [];
+    private DateTimeOffset _readAt = DateTimeOffset.MinValue;
+
+    public async Task<SignatureKey?> FindAsync(string keyId, CancellationToken ct)
+    {
+        DateTimeOffset now = time.GetUtcNow();
+        if (_keys.TryGetValue(keyId, out SignatureKey? key) && now - _readAt < MaxAge)
+            return key;
+        if (now - _readAt < MinRefresh)
+            return key;
+
+        await _gate.WaitAsync(ct);
+        try
+        {
+            if (time.GetUtcNow() - _readAt >= MinRefresh)
+            {
+                _keys = Parse(await ReadAsync(ct));
+                _readAt = time.GetUtcNow();
+            }
+        }
+        catch (Exception e) when (e is HttpRequestException or IOException or JsonException or TaskCanceledException)
+        {
+            // Keep the keys we have; a failed read is tried again after a minute.
+            logger.LogWarning(e, "Could not read the signature key set.");
+            _readAt = time.GetUtcNow() - MaxAge + MinRefresh;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+        return _keys.GetValueOrDefault(keyId);
+    }
+
+    private async Task<string> ReadAsync(CancellationToken ct)
+    {
+        string source = config.SignatureKeys!;
+        if (source.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || source.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+            return await httpClients.CreateClient(nameof(SignatureKeySet)).GetStringAsync(source, ct);
+        return await File.ReadAllTextAsync(source, ct);
+    }
+
+    private static Dictionary<string, SignatureKey> Parse(string json)
+    {
+        using JsonDocument document = JsonDocument.Parse(json);
+        var keys = new Dictionary<string, SignatureKey>(StringComparer.Ordinal);
+        if (document.RootElement.TryGetProperty("keys", out JsonElement list) && list.ValueKind == JsonValueKind.Array)
+            foreach (JsonElement jwk in list.EnumerateArray())
+                if (SignatureKey.FromJwk(jwk) is { } key)
+                    keys.TryAdd(key.KeyId, key);
+        return keys;
+    }
+}
