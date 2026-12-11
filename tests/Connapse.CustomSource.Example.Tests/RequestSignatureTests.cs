@@ -126,17 +126,91 @@ public sealed class RequestSignatureTests : IDisposable
         response.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
     }
 
-    private ExampleServer Server(string label)
+    [Fact]
+    public async Task AnEcdsaSignatureUnderTheConnapsePqLabel_IsRefused()
+    {
+        using ExampleServer server = Server("connapse-pq");
+        var request = new HttpRequestMessage(HttpMethod.Get, "http://localhost/v1/scopes");
+        var components = new List<(string Name, string Value)> { ("@method", "GET"), ("@target-uri", request.RequestUri!.AbsoluteUri) };
+        string parameters = $"(\"@method\" \"@target-uri\");created={DateTimeOffset.UtcNow.ToUnixTimeSeconds()};keyid=\"ec-1\";nonce=\"{Guid.NewGuid():N}\";tag=\"connapse-custom-source\"";
+        byte[] signature = _ec.SignData(Base(components, parameters), HashAlgorithmName.SHA256);
+        request.Headers.TryAddWithoutValidation("Signature-Input", $"connapse-pq={parameters}");
+        request.Headers.TryAddWithoutValidation("Signature", $"connapse-pq=:{Convert.ToBase64String(signature)}:");
+
+        HttpResponseMessage response = await server.Client().SendAsync(request);
+
+        // connapse-pq must be an ML-DSA signature; else a forger who can break ECDSA gets through.
+        response.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+    }
+
+    [Fact]
+    public void AnUnknownSignatureLabel_StopsTheServer()
+    {
+        using ExampleServer server = Server("connapse-ec");
+
+        Action act = () => server.Client();
+
+        act.Should().Throw<Exception>().Where(e => e.ToString().Contains("signature_label"));
+    }
+
+    [Fact]
+    public async Task ABodyWithoutContentLength_MustBeCovered()
+    {
+        using ExampleServer server = Server("connapse");
+        HttpRequestMessage request = Signed(HttpMethod.Post, "/access/v1/search/resource");
+        request.Content = new UnknownLengthContent(SearchBody);
+        request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+
+        HttpResponseMessage response = await server.Client().SendAsync(request);
+
+        // An HTTP/2 body can come without Content-Length; the digest reads the body all the same.
+        response.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+    }
+
+    [Fact]
+    public async Task ABadKeyInTheSet_DoesNotStopTheGoodKeys()
+    {
+        using ExampleServer server = Server("connapse", extraKeys: [new { kid = "bad", kty = "EC", crv = "P-256", x = "!", y = "!" }, "not-an-object"]);
+
+        HttpResponseMessage response = await server.Client().SendAsync(Signed(HttpMethod.Get, "/v1/scopes"));
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task AFailedKeySetRead_KeepsTheCachedKeysAndIsTriedAgainOnlyAfterAMinute()
+    {
+        var clock = new ManualClock(DateTimeOffset.UtcNow);
+        var handler = new SwitchingHandler(Jwks());
+        var keys = new SignatureKeySet(
+            ExampleServer.DefaultConfig() with { SignatureKeys = "https://keys.test/jwks.json" },
+            new SingleClientFactory(handler), clock, Microsoft.Extensions.Logging.Abstractions.NullLogger<SignatureKeySet>.Instance);
+
+        (await keys.FindAsync("ec-1", CancellationToken.None)).Should().NotBeNull();
+        handler.Fail = true;
+        clock.Now += TimeSpan.FromMinutes(11);
+
+        (await keys.FindAsync("ec-1", CancellationToken.None)).Should().NotBeNull("the cached key stays in use");
+        (await keys.FindAsync("ec-1", CancellationToken.None)).Should().NotBeNull();
+        (await keys.FindAsync("unknown", CancellationToken.None)).Should().BeNull();
+        handler.Reads.Should().Be(2, "a failed read is not tried again within a minute");
+
+        clock.Now += TimeSpan.FromMinutes(1);
+        await keys.FindAsync("ec-1", CancellationToken.None);
+        handler.Reads.Should().Be(3);
+    }
+
+    private ExampleServer Server(string label, object[]? extraKeys = null)
     {
         string keysFile = Path.Combine(Path.GetTempPath(), $"connapse-keys-{Guid.NewGuid():N}.json");
-        File.WriteAllText(keysFile, Jwks());
+        File.WriteAllText(keysFile, Jwks(extraKeys));
         return new ExampleServer(ExampleServer.DefaultConfig() with { SignatureKeys = keysFile, SignatureLabel = label });
     }
 
-    private string Jwks()
+    private string Jwks(object[]? extraKeys = null)
     {
         ECParameters p = _ec.ExportParameters(false);
-        var keys = new List<object>
+        var keys = new List<object>(extraKeys ?? [])
         {
             new { kty = "EC", crv = "P-256", kid = "ec-1", use = "sig", alg = "ES256", x = B64Url(p.Q.X!), y = B64Url(p.Q.Y!) },
         };
@@ -190,4 +264,44 @@ public sealed class RequestSignatureTests : IDisposable
     private static string Digest(string body) => $"sha-256=:{Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(body)))}:";
 
     private static string B64Url(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+    /// <summary>A body whose length is not known in advance, so no <c>Content-Length</c> is sent.</summary>
+    private sealed class UnknownLengthContent(string text) : HttpContent
+    {
+        protected override Task SerializeToStreamAsync(Stream stream, System.Net.TransportContext? context) =>
+            stream.WriteAsync(Encoding.UTF8.GetBytes(text)).AsTask();
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+            return false;
+        }
+    }
+
+    private sealed class ManualClock(DateTimeOffset start) : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = start;
+
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private sealed class SwitchingHandler(string jwks) : HttpMessageHandler
+    {
+        public bool Fail { get; set; }
+
+        public int Reads { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Reads++;
+            return Task.FromResult(Fail
+                ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+                : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(jwks) });
+        }
+    }
+
+    private sealed class SingleClientFactory(HttpMessageHandler handler) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new(handler, disposeHandler: false);
+    }
 }

@@ -26,12 +26,9 @@ builder.Services.AddSingleton<SignatureKeySet>();
 
 WebApplication app = builder.Build();
 
-// The signature filter hashes the body after the endpoint has read it, so the body must be readable twice.
-app.Use((context, next) =>
-{
-    context.Request.EnableBuffering();
-    return next(context);
-});
+// The signature check runs before the endpoint, and needs routing first to know which endpoints require it.
+app.UseRouting();
+app.UseRequestSignatures();
 
 app.MapContentEndpoints();
 app.MapPermissionEndpoints();

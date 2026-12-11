@@ -13,6 +13,9 @@ public sealed class SignatureKey : IDisposable
 
     public string KeyId { get; }
 
+    /// <summary>True for an ML-DSA-65 key, false for an ECDSA P-256 key.</summary>
+    public bool IsMlDsa => _pq is not null;
+
     /// <summary>
     /// Verifies <paramref name="signature"/> over <paramref name="signatureBase"/>. The key decides the algorithm. An
     /// <c>alg</c> parameter in the request, when there is one, must agree with the key.
@@ -25,31 +28,47 @@ public sealed class SignatureKey : IDisposable
         return alg is null && _pq!.VerifyData(signatureBase, signature);
     }
 
-    /// <summary>The key in a JWK, or null for a key type, curve or algorithm this example does not accept.</summary>
+    /// <summary>
+    /// The key in a JWK, or null for a key type, curve or algorithm this example does not accept, and for a key it
+    /// cannot read. One bad key does not stop the other keys in the set.
+    /// </summary>
     public static SignatureKey? FromJwk(JsonElement jwk)
     {
-        if (!jwk.TryGetProperty("kid", out JsonElement kid) || kid.GetString() is not { Length: > 0 } keyId)
+        if (jwk.ValueKind != JsonValueKind.Object)
             return null;
-        string? kty = jwk.TryGetProperty("kty", out JsonElement t) ? t.GetString() : null;
-        string? alg = jwk.TryGetProperty("alg", out JsonElement a) ? a.GetString() : null;
+        string? keyId = Text(jwk, "kid");
+        if (string.IsNullOrEmpty(keyId))
+            return null;
+        string? kty = Text(jwk, "kty");
+        string? alg = Text(jwk, "alg");
 
-        if (kty == "EC" && alg is null or "ES256"
-            && jwk.TryGetProperty("crv", out JsonElement crv) && crv.GetString() == "P-256"
-            && jwk.TryGetProperty("x", out JsonElement x) && jwk.TryGetProperty("y", out JsonElement y))
+        try
         {
-            return new SignatureKey(keyId, ECDsa.Create(new ECParameters
+            if (kty == "EC" && alg is null or "ES256" && Text(jwk, "crv") == "P-256"
+                && Text(jwk, "x") is { } x && Text(jwk, "y") is { } y)
             {
-                Curve = ECCurve.NamedCurves.nistP256,
-                Q = new ECPoint { X = Base64UrlDecode(x.GetString()!), Y = Base64UrlDecode(y.GetString()!) },
-            }), null);
-        }
+                return new SignatureKey(keyId, ECDsa.Create(new ECParameters
+                {
+                    Curve = ECCurve.NamedCurves.nistP256,
+                    Q = new ECPoint { X = Base64UrlDecode(x), Y = Base64UrlDecode(y) },
+                }), null);
+            }
 
-        // ML-DSA needs OpenSSL 3.5 or later on Linux; without it the key is skipped, not trusted.
-        if (kty == "AKP" && alg == "ML-DSA-65" && MLDsa.IsSupported && jwk.TryGetProperty("pub", out JsonElement pub))
-            return new SignatureKey(keyId, null, MLDsa.ImportMLDsaPublicKey(MLDsaAlgorithm.MLDsa65, Base64UrlDecode(pub.GetString()!)));
+            // ML-DSA needs OpenSSL 3.5 or later on Linux; without it the key is skipped, not trusted.
+            if (kty == "AKP" && alg == "ML-DSA-65" && MLDsa.IsSupported && Text(jwk, "pub") is { } pub)
+                return new SignatureKey(keyId, null, MLDsa.ImportMLDsaPublicKey(MLDsaAlgorithm.MLDsa65, Base64UrlDecode(pub)));
+        }
+        catch (Exception e) when (e is FormatException or CryptographicException or ArgumentException)
+        {
+            // A key with bad bytes is skipped, not trusted.
+        }
 
         return null;
     }
+
+    /// <summary>The member's value when it is a JSON string, else null.</summary>
+    private static string? Text(JsonElement jwk, string name) =>
+        jwk.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
     public void Dispose()
     {
@@ -76,35 +95,46 @@ public sealed class SignatureKeySet(ExampleConfig config, IHttpClientFactory htt
     private readonly SemaphoreSlim _gate = new(1, 1);
     private Dictionary<string, SignatureKey> _keys = [];
     private DateTimeOffset _readAt = DateTimeOffset.MinValue;
+    private DateTimeOffset _retryAfter = DateTimeOffset.MinValue;
 
     public async Task<SignatureKey?> FindAsync(string keyId, CancellationToken ct)
     {
-        DateTimeOffset now = time.GetUtcNow();
-        if (_keys.TryGetValue(keyId, out SignatureKey? key) && now - _readAt < MaxAge)
-            return key;
-        if (now - _readAt < MinRefresh)
+        if (!MayRead(out SignatureKey? key, keyId))
             return key;
 
         await _gate.WaitAsync(ct);
         try
         {
-            if (time.GetUtcNow() - _readAt >= MinRefresh)
+            if (MayRead(out _, keyId))
             {
                 _keys = Parse(await ReadAsync(ct));
                 _readAt = time.GetUtcNow();
             }
         }
-        catch (Exception e) when (e is HttpRequestException or IOException or JsonException or TaskCanceledException)
+        catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            // Keep the keys we have; a failed read is tried again after a minute.
+            // Keep the keys we have; a failed read is tried again after a minute, not on each request.
             logger.LogWarning(e, "Could not read the signature key set.");
-            _readAt = time.GetUtcNow() - MaxAge + MinRefresh;
+            _retryAfter = time.GetUtcNow() + MinRefresh;
         }
         finally
         {
             _gate.Release();
         }
         return _keys.GetValueOrDefault(keyId);
+    }
+
+    /// <summary>
+    /// False when the cached set must be used: the key is known and the set is less than ten minutes old, the set was
+    /// read less than a minute ago, or a failed read was less than a minute ago.
+    /// </summary>
+    private bool MayRead(out SignatureKey? key, string keyId)
+    {
+        DateTimeOffset now = time.GetUtcNow();
+        bool known = _keys.TryGetValue(keyId, out key);
+        if (known && now - _readAt < MaxAge)
+            return false;
+        return now - _readAt >= MinRefresh && now >= _retryAfter;
     }
 
     private async Task<string> ReadAsync(CancellationToken ct)
@@ -119,7 +149,8 @@ public sealed class SignatureKeySet(ExampleConfig config, IHttpClientFactory htt
     {
         using JsonDocument document = JsonDocument.Parse(json);
         var keys = new Dictionary<string, SignatureKey>(StringComparer.Ordinal);
-        if (document.RootElement.TryGetProperty("keys", out JsonElement list) && list.ValueKind == JsonValueKind.Array)
+        if (document.RootElement.ValueKind == JsonValueKind.Object
+            && document.RootElement.TryGetProperty("keys", out JsonElement list) && list.ValueKind == JsonValueKind.Array)
             foreach (JsonElement jwk in list.EnumerateArray())
                 if (SignatureKey.FromJwk(jwk) is { } key)
                     keys.TryAdd(key.KeyId, key);

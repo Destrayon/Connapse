@@ -5,44 +5,91 @@ using Microsoft.AspNetCore.Http.Extensions;
 
 namespace Connapse.CustomSource.Example;
 
+/// <summary>Marks an endpoint whose requests must carry a valid request signature. See <see cref="RequestSignatureMiddleware"/>.</summary>
+public sealed class RequestSignatureRequired
+{
+    public static readonly RequestSignatureRequired Instance = new();
+
+    private RequestSignatureRequired() { }
+}
+
+public static class RequestSignatureExtensions
+{
+    /// <summary>Refuses requests to these endpoints that have no valid signature, when <c>signature_keys</c> is set.</summary>
+    public static TBuilder RequireRequestSignature<TBuilder>(this TBuilder builder) where TBuilder : IEndpointConventionBuilder =>
+        builder.WithMetadata(RequestSignatureRequired.Instance);
+
+    /// <summary>Adds <see cref="RequestSignatureMiddleware"/>. Call it after routing, so that the endpoint is known.</summary>
+    public static IApplicationBuilder UseRequestSignatures(this IApplicationBuilder app) =>
+        app.UseMiddleware<RequestSignatureMiddleware>();
+}
+
 /// <summary>
 /// Refuses a request that has no valid HTTP Message Signature (RFC 9421) from the Connapse deployment, when
-/// <see cref="ExampleConfig.SignatureKeys"/> is set. A deployment that signs its requests sends one or more labelled
-/// signatures in <c>Signature-Input</c> and <c>Signature</c>, and publishes the public keys as a JSON Web Key Set.
-/// This filter checks the one signature named by <see cref="ExampleConfig.SignatureLabel"/>: <c>connapse-pq</c>
-/// (ML-DSA-65, safe against a quantum computer) or <c>connapse</c> (ECDSA P-256). It ignores the other labels.
+/// <see cref="ExampleConfig.SignatureKeys"/> is set and the endpoint has <see cref="RequestSignatureExtensions.RequireRequestSignature{TBuilder}"/>.
+/// A deployment that signs its requests sends one or more labelled signatures in <c>Signature-Input</c> and
+/// <c>Signature</c>, and publishes the public keys as a JSON Web Key Set. This middleware checks the one signature
+/// named by <see cref="ExampleConfig.SignatureLabel"/>: <c>connapse-pq</c> (ML-DSA-65, safe against a quantum
+/// computer) or <c>connapse</c> (ECDSA P-256). It ignores the other labels.
 /// </summary>
 /// <remarks>
 /// The checks: the covered components include the method, the full URL and, when there is a body, a
 /// <c>Content-Digest</c> that matches the body; the tag is <c>connapse-custom-source</c>; the signature is not older
 /// than <see cref="ExampleConfig.SignatureMaxAgeSeconds"/>; the nonce was not seen before; and the signature verifies
-/// with the key the <c>keyid</c> names. The key type selects the algorithm, never the request.
+/// with the key the <c>keyid</c> names. The label selects the key type (ML-DSA for <c>connapse-pq</c>, ECDSA for
+/// <c>connapse</c>) and the key type selects the algorithm, never the request. The middleware runs before the
+/// endpoint, so the endpoint never acts on a request that is not signed.
 /// </remarks>
-public sealed class RequestSignatureFilter(
-    ExampleConfig config, SignatureKeySet keys, TimeProvider time, ILogger<RequestSignatureFilter> logger) : IEndpointFilter
+public sealed class RequestSignatureMiddleware
 {
     public const string Tag = "connapse-custom-source";
+    public const string PqLabel = "connapse-pq";
+    public const string EcLabel = "connapse";
     private const string Refusal = "Missing or invalid request signature.";
     private static readonly TimeSpan ClockSkew = TimeSpan.FromSeconds(60);
     private static readonly ConcurrentDictionary<string, DateTimeOffset> SeenNonces = new();
 
-    public async ValueTask<object?> InvokeAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
+    private readonly RequestDelegate _next;
+    private readonly ExampleConfig _config;
+    private readonly SignatureKeySet _keys;
+    private readonly TimeProvider _time;
+    private readonly ILogger<RequestSignatureMiddleware> _logger;
+
+    public RequestSignatureMiddleware(
+        RequestDelegate next, ExampleConfig config, SignatureKeySet keys, TimeProvider time, ILogger<RequestSignatureMiddleware> logger)
     {
-        if (string.IsNullOrWhiteSpace(config.SignatureKeys))
-            return await next(context);
+        // Any other label could let a signature of the wrong key type through, so the server does not start.
+        if (!string.IsNullOrWhiteSpace(config.SignatureKeys) && config.SignatureLabel is not (PqLabel or EcLabel))
+            throw new InvalidOperationException($"signature_label must be \"{PqLabel}\" or \"{EcLabel}\".");
+        (_next, _config, _keys, _time, _logger) = (next, config, keys, time, logger);
+    }
 
-        string? problem = await ProblemAsync(context.HttpContext);
+    public async Task InvokeAsync(HttpContext http)
+    {
+        if (string.IsNullOrWhiteSpace(_config.SignatureKeys)
+            || http.GetEndpoint()?.Metadata.GetMetadata<RequestSignatureRequired>() is null)
+        {
+            await _next(http);
+            return;
+        }
+
+        // The digest reads the body before the endpoint does, so the body must be readable twice.
+        http.Request.EnableBuffering();
+        string? problem = await ProblemAsync(http);
         if (problem is null)
-            return await next(context);
+        {
+            await _next(http);
+            return;
+        }
 
-        logger.LogWarning("Refused a request: {Problem}", problem);
-        return Results.Problem(statusCode: StatusCodes.Status401Unauthorized, title: Refusal);
+        _logger.LogWarning("Refused a request: {Problem}", problem);
+        await Results.Problem(statusCode: StatusCodes.Status401Unauthorized, title: Refusal).ExecuteAsync(http);
     }
 
     private async Task<string?> ProblemAsync(HttpContext http)
     {
         HttpRequest request = http.Request;
-        string label = config.SignatureLabel;
+        string label = _config.SignatureLabel;
         if (!Dictionary(request.Headers["Signature-Input"].ToString()).TryGetValue(label, out string? parameters)
             || !Dictionary(request.Headers["Signature"].ToString()).TryGetValue(label, out string? signatureItem))
             return $"no signature labelled {label}";
@@ -61,14 +108,15 @@ public sealed class RequestSignatureFilter(
             return "no keyid";
         if (!named.TryGetValue("created", out string? createdText) || !long.TryParse(createdText, out long created))
             return "no created time";
-        DateTimeOffset now = time.GetUtcNow();
-        DateTimeOffset createdAt = DateTimeOffset.FromUnixTimeSeconds(created);
-        if (createdAt > now + ClockSkew || createdAt < now - TimeSpan.FromSeconds(config.SignatureMaxAgeSeconds))
+        DateTimeOffset createdAt;
+        try { createdAt = DateTimeOffset.FromUnixTimeSeconds(created); }
+        catch (ArgumentOutOfRangeException) { return "the created time is out of range"; }
+        if (!IsFresh(createdAt, _time.GetUtcNow()))
             return "the signature is too old or from the future";
         if (!named.TryGetValue("nonce", out string? nonce))
             return "no nonce";
 
-        string? body = await DigestAsync(request);
+        string? body = await DigestAsync(request, http.RequestAborted);
         if (!covered.Contains("@method") || !covered.Contains("@target-uri") || (body is not null && !covered.Contains("content-digest")))
             return "the signature does not cover the method, the URL and the body";
 
@@ -93,35 +141,48 @@ public sealed class RequestSignatureFilter(
         try { signature = Convert.FromBase64String(signatureItem[1..^1]); }
         catch (FormatException) { return "the signature is not base64"; }
 
-        SignatureKey? key = await keys.FindAsync(keyId, http.RequestAborted);
+        SignatureKey? key = await _keys.FindAsync(keyId, http.RequestAborted);
         if (key is null)
             return "no published key has that keyid";
+        // The label names the key type. Without this check, a forger who can break ECDSA could send an ECDSA
+        // signature under the connapse-pq label.
+        if (key.IsMlDsa != (label == PqLabel))
+            return $"the keyid does not name a key of the type that {label} needs";
         if (!key.Verify(signatureBase, signature, named.GetValueOrDefault("alg")))
             return "the signature does not verify";
 
+        // The body read and the key read can take time, so the age is checked again before the nonce is kept.
+        DateTimeOffset now = _time.GetUtcNow();
+        if (!IsFresh(createdAt, now))
+            return "the signature is too old";
+
         // Only a verified nonce is remembered, so a forged request can't use up a real one.
         Forget(now);
-        if (!SeenNonces.TryAdd(nonce, createdAt + TimeSpan.FromSeconds(config.SignatureMaxAgeSeconds) + ClockSkew))
+        if (!SeenNonces.TryAdd(nonce, createdAt + TimeSpan.FromSeconds(_config.SignatureMaxAgeSeconds) + ClockSkew))
             return "the nonce was used before";
         return null;
     }
 
+    private bool IsFresh(DateTimeOffset createdAt, DateTimeOffset now) =>
+        createdAt <= now + ClockSkew && createdAt >= now - TimeSpan.FromSeconds(_config.SignatureMaxAgeSeconds);
+
     /// <summary>The URL Connapse called: <see cref="ExampleConfig.PublicBaseUrl"/> when this server is behind a proxy.</summary>
     private string TargetUri(HttpRequest request) =>
-        config.PublicBaseUrl is { Length: > 0 } baseUrl
+        _config.PublicBaseUrl is { Length: > 0 } baseUrl
             ? new Uri(baseUrl.TrimEnd('/') + request.PathBase + request.Path + request.QueryString).AbsoluteUri
             : new Uri(request.GetEncodedUrl()).AbsoluteUri;
 
-    /// <summary>The body's <c>sha-256</c> digest in <c>Content-Digest</c> form, or null when there is no body.</summary>
-    private static async Task<string?> DigestAsync(HttpRequest request)
+    /// <summary>
+    /// The body's <c>sha-256</c> digest in <c>Content-Digest</c> form, or null when the body is empty. The body is
+    /// read in all cases, because an HTTP/2 request can have a body without <c>Content-Length</c>.
+    /// </summary>
+    private static async Task<string?> DigestAsync(HttpRequest request, CancellationToken ct)
     {
-        if (request.ContentLength is null or 0 && !request.Headers.ContainsKey("Transfer-Encoding"))
-            return null;
         request.Body.Position = 0;
         using var buffer = new MemoryStream();
-        await request.Body.CopyToAsync(buffer);
+        await request.Body.CopyToAsync(buffer, ct);
         request.Body.Position = 0;
-        return $"sha-256=:{Convert.ToBase64String(SHA256.HashData(buffer.ToArray()))}:";
+        return buffer.Length == 0 ? null : $"sha-256=:{Convert.ToBase64String(SHA256.HashData(buffer.ToArray()))}:";
     }
 
     private static void Forget(DateTimeOffset now)

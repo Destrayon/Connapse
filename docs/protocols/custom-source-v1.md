@@ -297,13 +297,17 @@ To verify the signature with label `L`:
 4. Build the signature base: one line `"<component>": <value>` for each covered component, in the listed order,
    then `"@signature-params": ` followed by the member's value from `Signature-Input`, as sent. Lines end with `\n`;
    the last line has no line end.
-5. Get the key whose `kid` is the `keyid` parameter from the key set. The key's type selects the algorithm. Verify
+5. Get the key whose `kid` is the `keyid` parameter from the key set. The key must have the type that the label
+   needs: `AKP` (ML-DSA-65) for `connapse-pq`, `EC` (P-256) for `connapse`. Refuse any other key. Without this
+   check, a forger who can break ECDSA can send an ECDSA signature under the `connapse-pq` label. The key's type
+   selects the algorithm. Verify
    the bytes between the colons of the `Signature` member against the base (ASCII). For ECDSA the signature is
    `r || s`, 64 bytes. For ML-DSA the context is empty.
 
 Read the key set again when a request names a `keyid` that you do not have, so a key rotation needs no restart.
-Refuse a request that fails any step with `401`. The example server does all of this in `RequestSignatureFilter`
-when you set `signature_keys` in `example.json`.
+Refuse a request that fails any step with `401`. The example server does all of this in `RequestSignatureMiddleware`
+when you set `signature_keys` in `example.json`. The middleware runs before the endpoint, so the endpoint never acts
+on a request that is not signed.
 
 ## Testing your source server
 
