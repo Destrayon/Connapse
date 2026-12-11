@@ -281,8 +281,10 @@ A signed request has two labelled signatures in the `Signature-Input` and `Signa
 | `connapse` | ECDSA P-256 with SHA-256, `alg="ecdsa-p256-sha256"` | `"kty": "EC"`, `"crv": "P-256"`, `"alg": "ES256"` |
 
 Verify one of them. Use `connapse-pq` when your platform has ML-DSA (.NET 10 on OpenSSL 3.5 or later, for
-example); a verifier that knows only `connapse` keeps working. The `connapse` member is always the last member of
-each header.
+example) and the deployment's key set has an `AKP` key; a deployment without an ML-DSA key sends only `connapse`.
+A verifier that knows only `connapse` keeps working. Select the label once, in your configuration. Do not fall back
+to the other label for a request that does not have the label you selected: then a forger can select the weaker
+signature. The `connapse` member is always the last member of each header.
 
 To verify the signature with label `L`:
 
@@ -291,9 +293,8 @@ To verify the signature with label `L`:
 2. Check the parameters: `tag="connapse-custom-source"`; `created` is not older than about five minutes; the
    `nonce` was not used before in that time.
 3. Check the covered components: `"@method"` and `"@target-uri"` always, and `"content-digest"` when the request
-   has a body. Compute `sha-256=:<base64 of the body's SHA-256>:` and compare it with `Content-Digest`
-   ([RFC 9530](https://www.rfc-editor.org/rfc/rfc9530)). `@target-uri` is the full URL that the deployment called;
-   behind a proxy, use your public address.
+   has a body. `@target-uri` is the full URL that the deployment called, with the path and query as they came on
+   the wire: do not decode them (`eng%2Bops` stays `eng%2Bops`). Behind a proxy, use your public address.
 4. Build the signature base: one line `"<component>": <value>` for each covered component, in the listed order,
    then `"@signature-params": ` followed by the member's value from `Signature-Input`, as sent. Lines end with `\n`;
    the last line has no line end.
@@ -303,9 +304,16 @@ To verify the signature with label `L`:
    selects the algorithm. Verify
    the bytes between the colons of the `Signature` member against the base (ASCII). For ECDSA the signature is
    `r || s`, 64 bytes. For ML-DSA the context is empty.
+6. Only after the signature verifies, read the body, with a size limit. When `"content-digest"` is covered,
+   compute `sha-256=:<base64 of the body's SHA-256>:` and compare it with `Content-Digest`
+   ([RFC 9530](https://www.rfc-editor.org/rfc/rfc9530)). An empty body has a digest too
+   (`sha-256=:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=:`). When it is not covered, refuse a body that is not
+   empty.
 
-Read the key set again when a request names a `keyid` that you do not have, so a key rotation needs no restart.
-Refuse a request that fails any step with `401`. The example server does all of this in `RequestSignatureMiddleware`
+Read the key set over HTTPS, or from a file, because a key set read over plain HTTP can be replaced on the way. Read
+it again when a request names a `keyid` that you do not have, so a key rotation needs no restart. When a read fails,
+or the answer has no `keys` array, keep the keys that you have.
+Refuse a request that fails any step with `401`, and a body larger than your limit with `413`. The example server does all of this in `RequestSignatureMiddleware`
 when you set `signature_keys` in `example.json`. The middleware runs before the endpoint, so the endpoint never acts
 on a request that is not signed.
 

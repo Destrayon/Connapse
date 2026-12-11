@@ -200,6 +200,98 @@ public sealed class RequestSignatureTests : IDisposable
         handler.Reads.Should().Be(3);
     }
 
+    [Fact]
+    public async Task AKeySetWithoutAKeysArray_KeepsTheCachedKeys_ButAnEmptyArrayRemovesThem()
+    {
+        var clock = new ManualClock(DateTimeOffset.UtcNow);
+        var handler = new SwitchingHandler(Jwks());
+        var keys = new SignatureKeySet(
+            ExampleServer.DefaultConfig() with { SignatureKeys = "https://keys.test/jwks.json" },
+            new SingleClientFactory(handler), clock, Microsoft.Extensions.Logging.Abstractions.NullLogger<SignatureKeySet>.Instance);
+        (await keys.FindAsync("ec-1", CancellationToken.None)).Should().NotBeNull();
+
+        handler.Jwks = """{"error":"maintenance"}""";
+        clock.Now += TimeSpan.FromMinutes(11);
+        (await keys.FindAsync("ec-1", CancellationToken.None)).Should().NotBeNull("an answer without \"keys\" is a failed read");
+
+        handler.Jwks = """{"keys":[]}""";
+        clock.Now += TimeSpan.FromMinutes(11);
+        (await keys.FindAsync("ec-1", CancellationToken.None)).Should().BeNull("an empty key set removes every key");
+        handler.Reads.Should().Be(3);
+    }
+
+    [Theory]
+    [InlineData("http://keys.example/jwks.json", true)]
+    [InlineData("http://localhost:8080/jwks.json", false)]
+    [InlineData("https://keys.example/jwks.json", false)]
+    public void APlainHttpKeySet_StopsTheServer_ExceptOnLocalhost(string source, bool refused)
+    {
+        using var server = new ExampleServer(ExampleServer.DefaultConfig() with { SignatureKeys = source });
+
+        Action act = () => server.Client();
+
+        if (refused)
+            act.Should().Throw<Exception>().Where(e => e.ToString().Contains("signature_keys"));
+        else
+            act.Should().NotThrow();
+    }
+
+    [Fact]
+    public async Task AnEscapedPath_IsVerifiedAsItCameOnTheWire()
+    {
+        string keysFile = Path.Combine(Path.GetTempPath(), $"connapse-keys-{Guid.NewGuid():N}.json");
+        File.WriteAllText(keysFile, Jwks());
+        // Kestrel listens on a free port; the public address makes the signed URL independent of it.
+        using var server = new ExampleServer(
+            ExampleServer.DefaultConfig() with { SignatureKeys = keysFile, SignatureLabel = "connapse", PublicBaseUrl = "http://localhost" },
+            kestrel: true);
+        HttpRequestMessage request = Signed(HttpMethod.Get, "/v1/scopes/eng%2Bops/changes");
+        request.RequestUri!.OriginalString.Should().Contain("%2B");
+
+        HttpResponseMessage response = await server.Client().SendAsync(request);
+
+        // The scope does not exist, so the endpoint answers; the signature over "eng%2Bops" must verify.
+        response.StatusCode.Should().NotBe(HttpStatusCode.Unauthorized);
+    }
+
+    [Fact]
+    public async Task AnEmptyBody_WithTheDigestOfZeroBytes_IsAccepted_AndWithAnotherDigestIsRefused()
+    {
+        using ExampleServer server = Server("connapse");
+
+        HttpResponseMessage good = await server.Client().SendAsync(Signed(HttpMethod.Post, "/access/v1/search/resource", ""));
+        HttpRequestMessage bad = Signed(HttpMethod.Post, "/access/v1/search/resource", "", digest: Digest("{}"));
+        HttpResponseMessage refused = await server.Client().SendAsync(bad);
+
+        good.StatusCode.Should().NotBe(HttpStatusCode.Unauthorized);
+        refused.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+    }
+
+    [Fact]
+    public async Task ABodyOverTheLimit_IsRefusedWith413()
+    {
+        using ExampleServer server = Server("connapse");
+        string body = new('a', RequestSignatureMiddleware.MaxBodyBytes + 1);
+
+        HttpResponseMessage response = await server.Client().SendAsync(Signed(HttpMethod.Post, "/access/v1/search/resource", body));
+
+        response.StatusCode.Should().Be(HttpStatusCode.RequestEntityTooLarge);
+    }
+
+    [Fact]
+    public async Task ABodyOverTheLimitWithoutContentLength_IsRefusedWith413()
+    {
+        using ExampleServer server = Server("connapse");
+        string body = new('a', RequestSignatureMiddleware.MaxBodyBytes + 1);
+        HttpRequestMessage request = Signed(HttpMethod.Post, "/access/v1/search/resource", body);
+        request.Content = new UnknownLengthContent(body);
+        request.Content.Headers.TryAddWithoutValidation("Content-Digest", Digest(body));
+
+        HttpResponseMessage response = await server.Client().SendAsync(request);
+
+        response.StatusCode.Should().Be(HttpStatusCode.RequestEntityTooLarge);
+    }
+
     private ExampleServer Server(string label, object[]? extraKeys = null)
     {
         string keysFile = Path.Combine(Path.GetTempPath(), $"connapse-keys-{Guid.NewGuid():N}.json");
@@ -223,7 +315,8 @@ public sealed class RequestSignatureTests : IDisposable
 
     /// <summary>Signs as a deployment does: <c>connapse-pq</c> first (when ML-DSA is available), then <c>connapse</c>.</summary>
     private HttpRequestMessage Signed(
-        HttpMethod method, string path, string? body = null, ECDsa? ec = null, DateTimeOffset? created = null, string? nonce = null)
+        HttpMethod method, string path, string? body = null, ECDsa? ec = null, DateTimeOffset? created = null, string? nonce = null,
+        string? digest = null)
     {
         var request = new HttpRequestMessage(method, "http://localhost" + path);
         var components = new List<(string Name, string Value)>
@@ -233,9 +326,10 @@ public sealed class RequestSignatureTests : IDisposable
         };
         if (body is not null)
         {
+            digest ??= Digest(body);
             request.Content = new StringContent(body, Encoding.UTF8, "application/json");
-            request.Content.Headers.TryAddWithoutValidation("Content-Digest", Digest(body));
-            components.Add(("content-digest", Digest(body)));
+            request.Content.Headers.TryAddWithoutValidation("Content-Digest", digest);
+            components.Add(("content-digest", digest));
         }
 
         string covered = "(" + string.Join(' ', components.Select(c => $"\"{c.Name}\"")) + ")";
@@ -289,6 +383,8 @@ public sealed class RequestSignatureTests : IDisposable
     {
         public bool Fail { get; set; }
 
+        public string Jwks { get; set; } = jwks;
+
         public int Reads { get; private set; }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -296,7 +392,7 @@ public sealed class RequestSignatureTests : IDisposable
             Reads++;
             return Task.FromResult(Fail
                 ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
-                : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(jwks) });
+                : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(Jwks) });
         }
     }
 

@@ -16,7 +16,11 @@ public sealed class ExampleServer : IDisposable
 
     private readonly WebApplicationFactory<Program> _factory;
 
-    public ExampleServer(ExampleConfig? config = null, IReadOnlyDictionary<string, string>? files = null)
+    /// <param name="kestrel">
+    /// Run on Kestrel instead of the in-memory test server. The test server does not set the raw request target, so a
+    /// test of escaped paths needs Kestrel.
+    /// </param>
+    public ExampleServer(ExampleConfig? config = null, IReadOnlyDictionary<string, string>? files = null, bool kestrel = false)
     {
         DataDirectory = Directory.CreateTempSubdirectory("connapse-example-").FullName;
         File.WriteAllText(
@@ -26,7 +30,14 @@ public sealed class ExampleServer : IDisposable
             WriteFile(path, content);
 
         _factory = new WebApplicationFactory<Program>()
-            .WithWebHostBuilder(b => b.UseSetting("DataDirectory", DataDirectory));
+            .WithWebHostBuilder(b =>
+            {
+                b.UseSetting("DataDirectory", DataDirectory);
+                if (kestrel)
+                    b.UseSetting("urls", "http://127.0.0.1:0");
+            });
+        if (kestrel)
+            _factory.UseKestrel(0);
     }
 
     public string DataDirectory { get; }

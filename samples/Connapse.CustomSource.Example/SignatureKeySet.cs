@@ -148,12 +148,15 @@ public sealed class SignatureKeySet(ExampleConfig config, IHttpClientFactory htt
     private static Dictionary<string, SignatureKey> Parse(string json)
     {
         using JsonDocument document = JsonDocument.Parse(json);
+        // A document without a "keys" array is a failed read (an error page, a proxy answer), so the cached keys stay.
+        // An empty "keys" array is a real key set and removes every key.
+        if (document.RootElement.ValueKind != JsonValueKind.Object
+            || !document.RootElement.TryGetProperty("keys", out JsonElement list) || list.ValueKind != JsonValueKind.Array)
+            throw new JsonException("The signature key set has no \"keys\" array.");
         var keys = new Dictionary<string, SignatureKey>(StringComparer.Ordinal);
-        if (document.RootElement.ValueKind == JsonValueKind.Object
-            && document.RootElement.TryGetProperty("keys", out JsonElement list) && list.ValueKind == JsonValueKind.Array)
-            foreach (JsonElement jwk in list.EnumerateArray())
-                if (SignatureKey.FromJwk(jwk) is { } key)
-                    keys.TryAdd(key.KeyId, key);
+        foreach (JsonElement jwk in list.EnumerateArray())
+            if (SignatureKey.FromJwk(jwk) is { } key)
+                keys.TryAdd(key.KeyId, key);
         return keys;
     }
 }

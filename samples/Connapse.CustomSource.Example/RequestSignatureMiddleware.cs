@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
-using Microsoft.AspNetCore.Http.Extensions;
+using Microsoft.AspNetCore.Http.Features;
 
 namespace Connapse.CustomSource.Example;
 
@@ -37,15 +37,20 @@ public static class RequestSignatureExtensions
 /// <c>Content-Digest</c> that matches the body; the tag is <c>connapse-custom-source</c>; the signature is not older
 /// than <see cref="ExampleConfig.SignatureMaxAgeSeconds"/>; the nonce was not seen before; and the signature verifies
 /// with the key the <c>keyid</c> names. The label selects the key type (ML-DSA for <c>connapse-pq</c>, ECDSA for
-/// <c>connapse</c>) and the key type selects the algorithm, never the request. The middleware runs before the
-/// endpoint, so the endpoint never acts on a request that is not signed.
+/// <c>connapse</c>) and the key type selects the algorithm, never the request. The signature is verified over the
+/// declared <c>Content-Digest</c> before the body is read, and the body is then hashed in parts up to
+/// <see cref="MaxBodyBytes"/>, so a request that is not signed can't make the server keep a large body. The middleware
+/// runs before the endpoint, so the endpoint never acts on a request that is not signed.
 /// </remarks>
 public sealed class RequestSignatureMiddleware
 {
     public const string Tag = "connapse-custom-source";
     public const string PqLabel = "connapse-pq";
     public const string EcLabel = "connapse";
+    /// <summary>The largest body a signed endpoint accepts. The example's request bodies are a few kilobytes.</summary>
+    public const int MaxBodyBytes = 1024 * 1024;
     private const string Refusal = "Missing or invalid request signature.";
+    private const string TooLarge = "The request body is too large.";
     private static readonly TimeSpan ClockSkew = TimeSpan.FromSeconds(60);
     private static readonly ConcurrentDictionary<string, DateTimeOffset> SeenNonces = new();
 
@@ -61,6 +66,11 @@ public sealed class RequestSignatureMiddleware
         // Any other label could let a signature of the wrong key type through, so the server does not start.
         if (!string.IsNullOrWhiteSpace(config.SignatureKeys) && config.SignatureLabel is not (PqLabel or EcLabel))
             throw new InvalidOperationException($"signature_label must be \"{PqLabel}\" or \"{EcLabel}\".");
+        // Keys read over plain HTTP could be replaced on the way, so a remote key set needs HTTPS (localhost excepted).
+        if (config.SignatureKeys is { } source
+            && source.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+            && !(Uri.TryCreate(source, UriKind.Absolute, out Uri? uri) && uri.IsLoopback))
+            throw new InvalidOperationException("signature_keys must be an https:// URL, a localhost URL or a file.");
         (_next, _config, _keys, _time, _logger) = (next, config, keys, time, logger);
     }
 
@@ -83,7 +93,9 @@ public sealed class RequestSignatureMiddleware
         }
 
         _logger.LogWarning("Refused a request: {Problem}", problem);
-        await Results.Problem(statusCode: StatusCodes.Status401Unauthorized, title: Refusal).ExecuteAsync(http);
+        await (problem == TooLarge
+            ? Results.Problem(statusCode: StatusCodes.Status413PayloadTooLarge, title: TooLarge)
+            : Results.Problem(statusCode: StatusCodes.Status401Unauthorized, title: Refusal)).ExecuteAsync(http);
     }
 
     private async Task<string?> ProblemAsync(HttpContext http)
@@ -116,9 +128,10 @@ public sealed class RequestSignatureMiddleware
         if (!named.TryGetValue("nonce", out string? nonce))
             return "no nonce";
 
-        string? body = await DigestAsync(request, http.RequestAborted);
-        if (!covered.Contains("@method") || !covered.Contains("@target-uri") || (body is not null && !covered.Contains("content-digest")))
-            return "the signature does not cover the method, the URL and the body";
+        if (request.ContentLength > MaxBodyBytes)
+            return TooLarge;
+        if (!covered.Contains("@method") || !covered.Contains("@target-uri"))
+            return "the signature does not cover the method and the URL";
 
         var lines = new StringBuilder();
         foreach (string component in covered)
@@ -126,8 +139,8 @@ public sealed class RequestSignatureMiddleware
             string? value = component switch
             {
                 "@method" => request.Method.ToUpperInvariant(),
-                "@target-uri" => TargetUri(request),
-                "content-digest" => request.Headers["Content-Digest"].ToString() is { Length: > 0 } d && d == body ? d : null,
+                "@target-uri" => TargetUri(http),
+                "content-digest" => request.Headers["Content-Digest"].ToString() is { Length: > 0 } d ? d : null,
                 _ => null,
             };
             if (value is null)
@@ -151,6 +164,18 @@ public sealed class RequestSignatureMiddleware
         if (!key.Verify(signatureBase, signature, named.GetValueOrDefault("alg")))
             return "the signature does not verify";
 
+        // Only now is the body read. The signature covers the declared digest, and the body must match it.
+        string? body = await DigestAsync(request, http.RequestAborted);
+        if (body is null)
+            return TooLarge;
+        if (covered.Contains("content-digest"))
+        {
+            if (request.Headers["Content-Digest"].ToString() != body)
+                return "the body does not match Content-Digest";
+        }
+        else if (request.Body.Length > 0)
+            return "the signature does not cover the body";
+
         // The body read and the key read can take time, so the age is checked again before the nonce is kept.
         DateTimeOffset now = _time.GetUtcNow();
         if (!IsFresh(createdAt, now))
@@ -166,23 +191,48 @@ public sealed class RequestSignatureMiddleware
     private bool IsFresh(DateTimeOffset createdAt, DateTimeOffset now) =>
         createdAt <= now + ClockSkew && createdAt >= now - TimeSpan.FromSeconds(_config.SignatureMaxAgeSeconds);
 
-    /// <summary>The URL Connapse called: <see cref="ExampleConfig.PublicBaseUrl"/> when this server is behind a proxy.</summary>
-    private string TargetUri(HttpRequest request) =>
-        _config.PublicBaseUrl is { Length: > 0 } baseUrl
-            ? new Uri(baseUrl.TrimEnd('/') + request.PathBase + request.Path + request.QueryString).AbsoluteUri
-            : new Uri(request.GetEncodedUrl()).AbsoluteUri;
+    /// <summary>
+    /// The URL Connapse called: <see cref="ExampleConfig.PublicBaseUrl"/> when this server is behind a proxy. The path
+    /// and query are taken as they came on the wire, because ASP.NET Core decodes the path (<c>eng%2Bops</c> becomes
+    /// <c>eng+ops</c>) and the signature covers the escaped form.
+    /// </summary>
+    private string TargetUri(HttpContext http)
+    {
+        HttpRequest request = http.Request;
+        string? raw = http.Features.Get<IHttpRequestFeature>()?.RawTarget;
+        string pathAndQuery = raw switch
+        {
+            { Length: > 0 } when raw[0] == '/' => raw,
+            { Length: > 0 } when Uri.TryCreate(raw, UriKind.Absolute, out Uri? absolute) => absolute.PathAndQuery,
+            _ => request.PathBase.ToUriComponent() + request.Path.ToUriComponent() + request.QueryString.ToUriComponent(),
+        };
+        string origin = _config.PublicBaseUrl is { Length: > 0 } baseUrl
+            ? baseUrl.TrimEnd('/')
+            : $"{request.Scheme}://{request.Host.ToUriComponent()}";
+        return new Uri(origin + pathAndQuery).AbsoluteUri;
+    }
 
     /// <summary>
-    /// The body's <c>sha-256</c> digest in <c>Content-Digest</c> form, or null when the body is empty. The body is
-    /// read in all cases, because an HTTP/2 request can have a body without <c>Content-Length</c>.
+    /// The body's <c>sha-256</c> digest in <c>Content-Digest</c> form (an empty body has a digest too), or null when
+    /// the body is larger than <see cref="MaxBodyBytes"/>. The body is read in all cases, because an HTTP/2 request
+    /// can have a body without <c>Content-Length</c>, and it is hashed in parts, never copied whole.
     /// </summary>
     private static async Task<string?> DigestAsync(HttpRequest request, CancellationToken ct)
     {
         request.Body.Position = 0;
-        using var buffer = new MemoryStream();
-        await request.Body.CopyToAsync(buffer, ct);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        byte[] part = new byte[16 * 1024];
+        long total = 0;
+        int read;
+        while ((read = await request.Body.ReadAsync(part, ct)) > 0)
+        {
+            total += read;
+            if (total > MaxBodyBytes)
+                return null;
+            hash.AppendData(part, 0, read);
+        }
         request.Body.Position = 0;
-        return buffer.Length == 0 ? null : $"sha-256=:{Convert.ToBase64String(SHA256.HashData(buffer.ToArray()))}:";
+        return $"sha-256=:{Convert.ToBase64String(hash.GetHashAndReset())}:";
     }
 
     private static void Forget(DateTimeOffset now)
