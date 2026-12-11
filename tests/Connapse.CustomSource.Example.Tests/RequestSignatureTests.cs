@@ -3,6 +3,9 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using FluentAssertions;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Connapse.CustomSource.Example.Tests;
 
@@ -247,11 +250,20 @@ public sealed class RequestSignatureTests : IDisposable
             kestrel: true);
         HttpRequestMessage request = Signed(HttpMethod.Get, "/v1/scopes/eng%2Bops/changes");
         request.RequestUri!.OriginalString.Should().Contain("%2B");
+        // Send to Kestrel's own port. The signed URL keeps the public address, which the server verifies against.
+        HttpClient client = server.Client();
+        string address = server.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!
+            .Addresses.Single().TrimEnd('/');
+        address.Should().NotEndWith(":80");
+        request.RequestUri = new Uri(address + "/v1/scopes/eng%2Bops/changes");
 
-        HttpResponseMessage response = await server.Client().SendAsync(request);
+        HttpResponseMessage response = await client.SendAsync(request);
 
         // The scope does not exist, so the endpoint answers; the signature over "eng%2Bops" must verify.
         response.StatusCode.Should().NotBe(HttpStatusCode.Unauthorized);
+        // The same request without a signature reaches the same server and is refused.
+        HttpResponseMessage unsigned = await client.GetAsync(request.RequestUri);
+        unsigned.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
     }
 
     [Fact]
