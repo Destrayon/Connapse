@@ -21,8 +21,14 @@ builder.Services.AddSingleton<ChangeJournal>();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<LinkStore>();
 builder.Services.AddSingleton<AccessPolicy>();
+builder.Services.AddHttpClient();
+builder.Services.AddSingleton<SignatureKeySet>();
 
 WebApplication app = builder.Build();
+
+// The signature check runs before the endpoint, and needs routing first to know which endpoints require it.
+app.UseRouting();
+app.UseRequestSignatures();
 
 app.MapContentEndpoints();
 app.MapPermissionEndpoints();
