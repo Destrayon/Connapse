@@ -54,3 +54,10 @@ dotnet run --project tools/Connapse.CustomSource.Conformance -- --url http://loc
 | `link_secret`, `connapse_issuer`, `provider_id` | Must match the custom provider in Connapse for linking to work. Remove `link_secret` to turn linking off. |
 | `page_size`, `max_check_batch` | Page size and the largest permission-check batch accepted. |
 | `preset_links` | Connapse user ID → example user, to skip the linking flow while testing. |
+| `signature_keys` | The `https://` URL (or file path) of the deployment's signature key set. The server does not start with an `http://` URL, except for `localhost`. When set, the server refuses a deployment API request (`/.well-known/connapse-source`, `/v1/...` and `/access/v1/...`) without a valid signature. The browser routes `/link` and `/link/complete` are not signed: the link token and the sign-in session protect them. Leave it out for self-hosted Connapse, which does not sign. |
+| `signature_label` | The signature to check: `connapse-pq` (ML-DSA-65, the default) or `connapse` (ECDSA P-256). `connapse-pq` accepts only an ML-DSA key and `connapse` only an ECDSA key. The server does not start with another value. Use `connapse` when the deployment's key set has no ML-DSA (`AKP`) key: such a deployment sends only `connapse`. The server never falls back to the other label. |
+| `signature_max_age_seconds` | The oldest signature accepted, in seconds (default 300). |
+
+ML-DSA needs OpenSSL 3.5 or later. The Docker image has it. On an older platform the server skips ML-DSA keys,
+so set `signature_label` to `connapse` there. See
+[Request signatures](../../docs/protocols/custom-source-v1.md#request-signatures--optional) for the checks.

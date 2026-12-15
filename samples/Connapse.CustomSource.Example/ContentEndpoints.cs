@@ -6,9 +6,9 @@ public static class ContentEndpoints
 {
     public static void MapContentEndpoints(this IEndpointRouteBuilder app)
     {
-        app.MapGet("/.well-known/connapse-source", Discovery).AddEndpointFilter<BearerTokenFilter>();
+        app.MapGet("/.well-known/connapse-source", Discovery).AddEndpointFilter<BearerTokenFilter>().RequireRequestSignature();
 
-        RouteGroupBuilder scopes = app.MapGroup("/v1/scopes").AddEndpointFilter<BearerTokenFilter>();
+        RouteGroupBuilder scopes = app.MapGroup("/v1/scopes").AddEndpointFilter<BearerTokenFilter>().RequireRequestSignature();
         scopes.MapGet("", ListScopes);
         scopes.MapGet("/{scope}/documents", ListDocuments);
         scopes.MapGet("/{scope}/changes", ListChanges);
