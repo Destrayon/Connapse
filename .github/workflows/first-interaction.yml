@@ -1,5 +1,9 @@
 name: First Interaction
 
+# GitHub blocks pull_request_target in public repositories unless an Actions
+# event policy allows it. The repository policy "Allow First Interaction events"
+# (Settings > Actions > Policies) allows issues and pull_request_target for this
+# file only. Do not remove that policy, and do not check out pull request code here.
 on:
   issues:
     types: [opened]
