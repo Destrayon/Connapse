@@ -7,6 +7,8 @@ import pathlib
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
+from unittest import mock
 from xml.sax.saxutils import quoteattr
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
@@ -192,12 +194,18 @@ class CheckReference(unittest.TestCase):
 
     def check(self, factors: list[float], tests: int | list[int] = len(REFERENCE)) -> tuple[int, str]:
         with tempfile.TemporaryDirectory() as root:
-            pathlib.Path(root, "reference.json").write_text(json.dumps(REFERENCE))
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                code = b.main(["--trx", "small-tests.trx", "--check-reference", str(pathlib.Path(root, "reference.json")),
-                               *self.runs(root, factors, tests)])
-            return code, out.getvalue()
+            return self.check_dirs(root, self.runs(root, factors, tests))
+
+    def check_dirs(self, root: str, dirs: list[str]) -> tuple[int, str]:
+        """The check's exit code and output; self.summary is what it added to the job summary."""
+        pathlib.Path(root, "reference.json").write_text(json.dumps(REFERENCE))
+        summary = pathlib.Path(root, "summary.md")
+        summary.touch()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}):
+            code = b.main(["--trx", "small-tests.trx", "--check-reference", str(pathlib.Path(root, "reference.json")), *dirs])
+        self.summary = summary.read_text(encoding="utf-8")
+        return code, out.getvalue()
 
     # main's two kinds of runner against a fresh reference (CON-294): the faster at about 1, the slower at
     # about 1.4, and 10 of 15 runs the slower kind, as main's latest 15 were on 2026-11-08.
@@ -237,10 +245,41 @@ class CheckReference(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("these 15 runs are too few to write one from, so download 20 or more", out)
 
-    def test_too_few_runs_fail(self):
-        code, out = self.check(self.FLEET[:9])
+    def test_too_few_runs_pass_and_say_the_reference_was_not_checked(self):
+        # A quiet period on main (CON-367): the runs read 0.73, but 9 runs are too few to decide.
+        for count in (0, 1, 4, 9):
+            with self.subTest(runs=count):
+                code, out = self.check([f * 0.73 for f in self.FLEET[:count]])
+                self.assertEqual(code, 0, out)
+                self.assertIn("::warning::", out)
+                self.assertNotIn("::error::", out)
+                for text in (out, self.summary):
+                    self.assertIn("was not checked", text)
+                    self.assertIn(f"usable runs: {count}. The check needs 10 or more", text)
+
+    def test_ten_runs_are_enough_to_fail_a_stale_reference(self):
+        code, out = self.check([f * 0.73 for f in self.FLEET[:10]])
         self.assertEqual(code, 1, out)
-        self.assertIn("needs 10", out)
+        self.assertIn("refresh", out)
+        self.assertEqual(self.summary, "")
+
+    def test_ten_runs_are_enough_to_pass_a_fresh_reference(self):
+        code, out = self.check(self.FLEET[:10])
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("not checked", out)
+        self.assertEqual(self.summary, "")
+
+    def test_too_few_runs_still_fail_when_most_left_the_reference_behind(self):
+        code, out = self.check(self.FLEET[:6], tests=[150] * 3 + [len(REFERENCE)] * 3)
+        self.assertEqual(code, 1, out)
+        self.assertIn("3 of 6 runs timed too few", out)
+
+    def test_a_broken_run_file_fails_even_with_too_few_runs(self):
+        with tempfile.TemporaryDirectory() as root:
+            dirs = self.runs(root, self.FLEET[:4])
+            next(pathlib.Path(dirs[0]).rglob("small-tests.trx")).write_text("<TestRun><Results>")
+            with self.assertRaises(ET.ParseError):
+                self.check_dirs(root, dirs)
 
     def test_runs_that_timed_too_few_of_the_reference_tests_are_left_out(self):
         # 150 of the 200: a drifted test list, not a runner's speed.

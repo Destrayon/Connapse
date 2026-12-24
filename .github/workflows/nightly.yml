@@ -57,6 +57,9 @@ jobs:
   # are read against it; past the drift band this fails, with a refreshed reference attached to commit.
   # Failed runs count too: CI uploads the Small results either way, and a stale reference shows first as
   # main's slow runners failing the budget. Only the last 14 days', so old runs can't vouch for it.
+  # Fewer than 10 usable runs pass with a warning in the job summary (CON-367). Thus a download error must
+  # fail the job: if it only made the number of runs low, the job would pass. A run that has no Small
+  # results to download is not an error.
   small-reference:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -73,22 +76,41 @@ jobs:
       run: |
         mkdir -p runs
         since=$(date -u -d '14 days ago' +%F)
-        for id in $(gh api "repos/${{ github.repository }}/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&created=%3E%3D$since&per_page=100" \
-            -q '.workflow_runs[] | select(.conclusion == "success" or .conclusion == "failure") | .id'); do
-          gh run download "$id" --repo "${{ github.repository }}" --name test-results-small --dir "runs/$id" || { rm -rf "runs/$id"; continue; }
-          [ "$(find runs -mindepth 1 -maxdepth 1 -type d | wc -l)" -ge 20 ] && break
+        # Assigned first: the shell ignores a failed command in the list of a for loop.
+        ids=$(gh api "repos/${{ github.repository }}/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&created=%3E%3D$since&per_page=100" \
+            -q '.workflow_runs[] | select(.conclusion == "success" or .conclusion == "failure") | .id')
+        for id in $ids; do
+          artifacts=$(gh api "repos/${{ github.repository }}/actions/runs/$id/artifacts?name=test-results-small" \
+            -q '[.artifacts[] | select(.expired | not)] | length')
+          if [ "$artifacts" -eq 0 ]; then
+            echo "Run $id has no Small results"
+            continue
+          fi
+          for attempt in 1 2 3; do
+            gh run download "$id" --repo "${{ github.repository }}" --name test-results-small --dir "runs/$id" && break
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::the download of the Small results of run $id failed 3 times"
+              exit 1
+            fi
+            rm -rf "runs/$id"
+            sleep 5
+          done
+          if [ "$(find runs -mindepth 1 -maxdepth 1 -type d | wc -l)" -ge 20 ]; then break; fi
         done
         echo "$(find runs -mindepth 1 -maxdepth 1 -type d | wc -l) runs downloaded"
 
     - name: Check the reference still reads main's faster runners at about 1
-      run: python3 .github/scripts/test_budgets.py --trx small-tests.trx --check-reference .github/test-timings/small-reference.json runs/*/
+      id: check
+      run: |
+        shopt -s nullglob # no runs at all is 0 runs, not one run named "runs/*/"
+        python3 .github/scripts/test_budgets.py --trx small-tests.trx --check-reference .github/test-timings/small-reference.json runs/*/
 
     - name: Write a refreshed reference
-      if: failure()
+      if: failure() && steps.check.outcome == 'failure'
       run: python3 .github/scripts/test_budgets.py --trx small-tests.trx --write-reference small-reference.json runs/*/
 
     - name: Upload the refreshed reference
-      if: failure()
+      if: failure() && steps.check.outcome == 'failure'
       uses: actions/upload-artifact@v4
       with:
         name: small-reference
