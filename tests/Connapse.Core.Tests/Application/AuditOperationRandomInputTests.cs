@@ -51,7 +51,7 @@ public class AuditOperationRandomInputTests
 
             var expected = !allowed ? AuditReadStatus.Forbidden
                 : query.Take is < 1 or > ListAuditLog.MaxTake ? AuditReadStatus.InvalidPage
-                : query.Since is { } since && query.Until is { } until && since >= until ? AuditReadStatus.InvalidFilter
+                : Utc(query.Since) is { } since && Utc(query.Until) is { } until && since >= until ? AuditReadStatus.InvalidFilter
                 : AuditReadStatus.Success;
             listed.Status.Should().Be(expected);
             if (expected != AuditReadStatus.Success)

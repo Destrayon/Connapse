@@ -171,7 +171,8 @@ public sealed class ListAgentKeys(IAgentService agents, IOperationAuthorizer aut
 /// <summary>
 /// Gives an agent a key. Administrators only. The name is 2 to 64 characters, stored trimmed; the scopes
 /// are ones an agent key can hold (<see cref="TokenScopeChoices.AgentKey"/>), and a key with none can call
-/// no tool. The token is answered once, in the result, and never stored or audited.
+/// no tool; an expiry is read as UTC when it names no time zone. The token is answered once, in the result, and
+/// never stored or audited.
 /// </summary>
 [Operation("agents.keys.create", Scope = "admin:users", Risk = RiskTier.Credential, Mcp = McpExposure.Generic)]
 public sealed class CreateAgentKey(IAgentService agents, IOperationAuthorizer authorizer, IAuditLogger audit)
@@ -196,7 +197,7 @@ public sealed class CreateAgentKey(IAgentService agents, IOperationAuthorizer au
             return Attempt<CreateAgentKeyResponse, AgentStatus>.Fail(AgentStatus.InvalidKey,
                 $"'{scopes[unknown]}' is an invalid agent key scope. Scopes: {string.Join(", ", TokenScopeChoices.AgentKey)}.", "scopes");
 
-        if (await agents.CreateKeyAsync(command.AgentId, request with { Name = name, Scopes = scopes! }, ct) is not { } key)
+        if (await agents.CreateKeyAsync(command.AgentId, request with { Name = name, Scopes = scopes!, ExpiresAt = UtcTime.From(request.ExpiresAt) }, ct) is not { } key)
             return Attempt<CreateAgentKeyResponse, AgentStatus>.Fail(AgentStatus.NotFound, AgentRules.NotFound);
 
         // The key's name and id, never its token: an audit row is read by every administrator.

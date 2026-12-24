@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
 using System.Net.Http.Headers;
@@ -150,6 +151,37 @@ public class AgentIntegrationTests(SharedWebAppFixture fixture)
         agentDto!.Keys[0].TokenPrefix.Should().Be(key.Token[..12]);
 
         await fixture.AdminClient.DeleteAsync($"/api/v1/agents/{agent.Id}");
+    }
+
+    // The first time is the one the nightly Schemathesis run sent, which answered 500 (CON-366).
+    [Theory]
+    [InlineData("2026-12-23T07:05:58.9438545+00:00", "2026-12-23T07:05:58.9438545Z")]
+    [InlineData("2099-12-23T07:05:58Z", "2099-12-23T07:05:58Z")]
+    [InlineData("2099-12-23T07:05:58+05:30", "2099-12-23T01:35:58Z")]
+    [InlineData("2099-12-23T07:05:58-08:00", "2099-12-23T15:05:58Z")]
+    [InlineData("2099-12-23T07:05:58", "2099-12-23T07:05:58Z")]
+    public async Task CreateAgentKey_ExpiryInAnyTimeZone_SavesTheUtcTime(string expiresAt, string utc)
+    {
+        DateTime expected = DateTimeOffset.Parse(utc, CultureInfo.InvariantCulture).UtcDateTime;
+        AgentDto agent = await CreateAgentAsync($"key-expiry-{Guid.NewGuid():N}");
+        try
+        {
+            HttpResponseMessage response = await fixture.AdminClient.PostAsJsonAsync(
+                $"/api/v1/agents/{agent.Id}/keys", new { scopes = Array.Empty<string>(), name = "Linking app", expiresAt });
+
+            response.StatusCode.Should().Be(HttpStatusCode.Created, await response.Content.ReadAsStringAsync());
+            CreateAgentKeyResponse created = (await response.Content.ReadFromJsonAsync<CreateAgentKeyResponse>(JsonOptions))!;
+            created.ExpiresAt.Should().Be(expected);
+            created.ExpiresAt!.Value.Kind.Should().Be(DateTimeKind.Utc);
+
+            AgentDto saved = (await fixture.AdminClient.GetFromJsonAsync<AgentDto>($"/api/v1/agents/{agent.Id}", JsonOptions))!;
+            // PostgreSQL keeps microseconds, .NET 100 ns.
+            saved.Keys.Should().ContainSingle().Which.ExpiresAt.Should().BeCloseTo(expected, TimeSpan.FromMicroseconds(1));
+        }
+        finally
+        {
+            await fixture.AdminClient.DeleteAsync($"/api/v1/agents/{agent.Id}");
+        }
     }
 
     [Fact]

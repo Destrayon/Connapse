@@ -87,4 +87,17 @@ public class AuditEndpointsTests(SharedWebAppFixture fixture)
         response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
         (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("type").GetString().Should().EndWith("#" + slug);
     }
+
+    // As UTC times, each range is valid; the clock times alone would read as reversed (CON-366).
+    [Theory]
+    [InlineData("2026-10-01T05:00:00+05:00", "2026-10-01T01:00:00Z")]
+    [InlineData("2026-10-01T05:00:00+05:00", "2026-10-01T01:00:00")]
+    [InlineData("2026-10-01T01:00:00", "2026-10-01T00:00:00-08:00")]
+    public async Task ListAudit_RangeInMixedTimeZones_ReturnsOk(string since, string until)
+    {
+        using var response = await fixture.AdminClient.GetAsync(
+            $"/api/v1/audit/?since={Uri.EscapeDataString(since)}&until={Uri.EscapeDataString(until)}");
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
+    }
 }
