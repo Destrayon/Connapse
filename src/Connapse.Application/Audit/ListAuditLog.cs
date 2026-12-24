@@ -1,6 +1,7 @@
 using Connapse.Application.Ports;
 using Connapse.Core;
 using Connapse.Core.Interfaces;
+using Connapse.Core.Utilities;
 
 namespace Connapse.Application.Audit;
 
@@ -36,21 +37,10 @@ public sealed class ListAuditLog(IAuditLogReader reader, IOperationAuthorizer au
             return Attempt<AuditPage, AuditReadStatus>.Fail(AuditReadStatus.Forbidden, "Only administrators can read the audit log.");
         if (query.Take is < 1 or > MaxTake)
             return Attempt<AuditPage, AuditReadStatus>.Fail(AuditReadStatus.InvalidPage, $"take must be between 1 and {MaxTake}", "take");
+        query = query with { Since = UtcTime.From(query.Since), Until = UtcTime.From(query.Until) };
         if (query.Since is { } since && query.Until is { } until && since >= until)
             return Attempt<AuditPage, AuditReadStatus>.Fail(AuditReadStatus.InvalidFilter, "since must be before until", "since");
 
-        return Attempt<AuditPage, AuditReadStatus>.Succeed(await reader.ListAsync(query with
-        {
-            Since = Utc(query.Since),
-            Until = Utc(query.Until),
-        }, ct));
+        return Attempt<AuditPage, AuditReadStatus>.Succeed(await reader.ListAsync(query, ct));
     }
-
-    /// <summary>A time given without a zone is UTC, as the log stores it; one with a zone is converted.</summary>
-    private static DateTime? Utc(DateTime? time) => time switch
-    {
-        null => null,
-        { Kind: DateTimeKind.Unspecified } t => DateTime.SpecifyKind(t, DateTimeKind.Utc),
-        { } t => t.ToUniversalTime(),
-    };
 }

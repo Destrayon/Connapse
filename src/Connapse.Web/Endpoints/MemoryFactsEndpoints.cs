@@ -1,4 +1,3 @@
-using System.Globalization;
 using Connapse.Application;
 using Connapse.Application.Memory;
 using Connapse.Core;
@@ -321,7 +320,7 @@ public static class MemoryFactsEndpoints
         string? q, string? subject, string? author, string? cites, string? from, string? to, string? status)
     {
         if (!TryGuid(author, out Guid? by) || !TryEnum(cites, MemoryCites.Any, out MemoryCites cited)
-            || !TryDate(from, out DateTimeOffset? since) || !TryDate(to, out DateTimeOffset? until)
+            || !MemoryInput.TryDate(from, out DateTimeOffset? since) || !MemoryInput.TryDate(to, out DateTimeOffset? until)
             || !TryEnum(status, MemoryFactStatus.Current, out MemoryFactStatus which))
             return null;
         return new MemoryFactFilter(q, subject, by, cited, since, until, which);
@@ -334,9 +333,9 @@ public static class MemoryFactsEndpoints
             return ApiProblem.BadRequest("author must be a user or agent id.", field: "author");
         if (!TryEnum(cites, MemoryCites.Any, out MemoryCites _))
             return ApiProblem.BadRequest("cites must be \"any\", \"some\" or \"none\".", field: "cites");
-        if (!TryDate(from, out _))
+        if (!MemoryInput.TryDate(from, out _))
             return ApiProblem.BadRequest("from must be an ISO 8601 date or time.", field: "from");
-        if (!TryDate(to, out _))
+        if (!MemoryInput.TryDate(to, out _))
             return ApiProblem.BadRequest("to must be an ISO 8601 date or time.", field: "to");
         return ApiProblem.BadRequest("status must be \"current\" or \"all\".", field: "status");
     }
@@ -358,18 +357,6 @@ public static class MemoryFactsEndpoints
         if (string.IsNullOrWhiteSpace(raw))
             return true;
         if (!Guid.TryParse(raw, out Guid parsed))
-            return false;
-        value = parsed;
-        return true;
-    }
-
-    /// <summary>An ISO 8601 date or time; one without an offset is UTC.</summary>
-    private static bool TryDate(string? raw, out DateTimeOffset? value)
-    {
-        value = null;
-        if (string.IsNullOrWhiteSpace(raw))
-            return true;
-        if (!DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out DateTimeOffset parsed))
             return false;
         value = parsed;
         return true;

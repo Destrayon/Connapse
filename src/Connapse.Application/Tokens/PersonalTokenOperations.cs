@@ -2,6 +2,7 @@ using Connapse.Application.Ports;
 using Connapse.Application.Users;
 using Connapse.Core;
 using Connapse.Core.Interfaces;
+using Connapse.Core.Utilities;
 using Connapse.Identity.Authorization;
 using Connapse.Identity.Services;
 
@@ -84,12 +85,7 @@ public sealed class CreatePersonalToken(IPatService pats, IOperationAuthorizer a
             return Attempt<PatCreateResponse, PatStatus>.Fail(PatStatus.Invalid,
                 $"'{scopes[unknown]}' is an invalid personal access token scope. Scopes: {string.Join(", ", TokenScopeChoices.PersonalToken)}.", "scopes");
 
-        DateTime? expiresAt = request.ExpiresAt switch
-        {
-            null => null,
-            { Kind: DateTimeKind.Local } local => local.ToUniversalTime(),
-            { } other => DateTime.SpecifyKind(other, DateTimeKind.Utc),
-        };
+        DateTime? expiresAt = UtcTime.From(request.ExpiresAt);
         if (expiresAt <= time.GetUtcNow().UtcDateTime)
             return Attempt<PatCreateResponse, PatStatus>.Fail(PatStatus.Invalid, "Token expiry must be in the future.", "expiresAt");
 
