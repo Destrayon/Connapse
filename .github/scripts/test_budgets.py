@@ -44,12 +44,14 @@ Usage:
   test_budgets.py --trx small-tests.trx --write-reference .github/test-timings/small-reference.json RUN_DIR...
       # each RUN_DIR a downloaded test-results-small artifact; 20 or more runs, so its fastest quarter is GitHub's faster runners
   test_budgets.py --trx small-tests.trx --check-reference .github/test-timings/small-reference.json RUN_DIR...
-      # main's latest runs, newest first; fails when the reference no longer reads their fastest quarter at about 1
+      # main's latest runs, newest first; fails when the reference no longer reads their fastest quarter at about 1.
+      # Fewer than 10 usable runs pass with a warning, also in the job summary: the reference was not checked
 """
 import argparse
 import glob
 import json
 import math
+import os
 import pathlib
 import re
 import statistics
@@ -267,9 +269,14 @@ def main(argv: list[str] | None = None) -> int:
                   f"main's test list has moved away from it; refresh it with --write-reference from recent runs' artifacts")
             return 1
         if len(factors) < MIN_DRIFT_RUNS:
-            print(f"::error::only {len(factors)} runs timed enough of the reference's tests, and telling a stale reference "
-                  f"needs {MIN_DRIFT_RUNS}; refresh it with --write-reference from recent runs' artifacts")
-            return 1
+            # A quiet period on main, not a fault (CON-367): a failure here each night hides the real ones.
+            message = (f"The speed reference {a.check_reference} was not checked. Number of usable runs: {len(factors)}. "
+                       f"The check needs {MIN_DRIFT_RUNS} or more.")
+            print(f"::warning::{message}")
+            if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+                with open(summary, "a", encoding="utf-8") as f:
+                    f.write(f"{message}\n")
+            return 0
         if (why := too_few_faster(factors)) is not None:
             # A refresh from these runs would be the slower kind's, so the reference stays (CON-294).
             print(f"::warning::{why}: these runs can't tell whether {a.check_reference} has drifted, so it is kept")
