@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -61,6 +62,25 @@ public class MemoryPagingRestTests(SharedWebAppFixture fixture)
             JsonElement count = await OkJson(await http.GetAsync($"/api/memory/spaces/{space}/facts/count?q=blue"));
             count.GetProperty("count").GetInt64().Should().Be(3);
             count.GetProperty("capped").GetBoolean().Should().BeFalse();
+
+            // The same hour ago with "Z", with an offset and with no offset is one time (CON-366).
+            DateTimeOffset hourAgo = DateTimeOffset.UtcNow.AddHours(-1);
+            foreach (string time in new[]
+            {
+                hourAgo.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
+                hourAgo.ToOffset(TimeSpan.FromHours(5)).ToString("yyyy-MM-dd'T'HH:mm:sszzz", CultureInfo.InvariantCulture),
+                hourAgo.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture),
+            })
+            {
+                foreach ((string field, int expected) in new[] { ("from", 3), ("to", 0) })
+                {
+                    string bound = $"{field}={Uri.EscapeDataString(time)}";
+                    JsonElement counted = await OkJson(await http.GetAsync($"/api/memory/spaces/{space}/facts/count?{bound}"));
+                    counted.GetProperty("count").GetInt64().Should().Be(expected, bound);
+                    JsonElement listed = await OkJson(await http.GetAsync($"/api/memory/spaces/{space}/facts?{bound}"));
+                    listed.GetProperty("facts").GetArrayLength().Should().Be(expected, bound);
+                }
+            }
 
             JsonElement subjects = await OkJson(await http.GetAsync($"/api/memory/spaces/{space}/subjects?limit=100"));
             subjects.GetProperty("subjects").EnumerateArray().Select(s => s.GetProperty("subject").GetString())

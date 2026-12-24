@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -121,6 +122,24 @@ public class PatIntegrationTests : IAsyncLifetime
         body.Should().NotBeNull();
         body!.Token.Should().StartWith("cnp_");
         body.Name.Should().Be("My CLI Token");
+    }
+
+    [Theory]
+    [InlineData("2099-12-23T07:05:58Z", "2099-12-23T07:05:58Z")]
+    [InlineData("2099-12-23T07:05:58+05:30", "2099-12-23T01:35:58Z")]
+    [InlineData("2099-12-23T07:05:58", "2099-12-23T07:05:58Z")]
+    public async Task CreatePat_ExpiryInAnyTimeZone_SavesTheUtcTime(string expiresAt, string utc)
+    {
+        string jwt = await GetJwtAsync(SharedWebAppFixture.AdminEmail, SharedWebAppFixture.AdminPassword);
+        using HttpClient client = CreateJwtClient(jwt);
+
+        HttpResponseMessage response = await client.PostAsJsonAsync("/api/v1/auth/pats", new { name = "Expiry", expiresAt });
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
+        PatCreateResponse created = (await response.Content.ReadFromJsonAsync<PatCreateResponse>(JsonOptions))!;
+        List<PatListItem> saved = (await client.GetFromJsonAsync<List<PatListItem>>("/api/v1/auth/pats", JsonOptions))!;
+        saved.Single(t => t.Id == created.Id).ExpiresAt.Should()
+            .Be(DateTimeOffset.Parse(utc, CultureInfo.InvariantCulture).UtcDateTime);
     }
 
     // ── List ──────────────────────────────────────────────────────────────
