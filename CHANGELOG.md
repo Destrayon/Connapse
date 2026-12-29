@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **.NET 10.0.16 for CVE-2026-128145** (CON-369, #1288). Crafted JSON or CBOR input could make a .NET service use too much CPU ([GHSA-jhxf-6qff-p2jg](https://github.com/advisories/GHSA-jhxf-6qff-p2jg), high severity). `Microsoft.Bcl.Cryptography` moves from 10.0.2 to 10.0.16. The main fix is the .NET runtime in the container image: images built from the current `aspnet:10.0-resolute` base have 10.0.16. If you build the image yourself, use `docker compose build --pull`, because a base image already on your machine can have an older runtime.
+
 ## [v0.4.3] - 2026-11-21
 
 v0.4.3 keeps MCP clients signed in through weeks of normal use, stops large files from holding up everyone else's uploads, and makes a failed CLI sign-in say why.
