@@ -1,7 +1,7 @@
 using Connapse.Core;
 using Connapse.Core.Interfaces;
 
-namespace Connapse.Storage.CloudScope;
+namespace Connapse.Search;
 
 /// <summary>The default: no verification. Returns every candidate unchanged — the caller (the search
 /// pipeline's own final <c>Take(topK)</c>) applies the cap, so AutoCut still sees the full pool
