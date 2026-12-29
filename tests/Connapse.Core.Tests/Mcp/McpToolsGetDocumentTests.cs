@@ -1,6 +1,6 @@
 ﻿using Connapse.Core;
 using Connapse.Core.Interfaces;
-using Connapse.Storage.CloudScope;
+using Connapse.Search;
 using Connapse.Web.Mcp;
 using Connapse.Web.Services;
 using FluentAssertions;
