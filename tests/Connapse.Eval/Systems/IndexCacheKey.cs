@@ -43,10 +43,11 @@ public static class IndexCacheKey
             foreach ((string file, string hash) in hashes.OrderBy(p => p.Key, StringComparer.Ordinal))
                 canonical.Append("  ").Append(file).Append('=').Append(hash).Append('\n');
         }
+        // The host reads "__" in a name as ":", so both separators name one setting.
         foreach (IGrouping<string, KeyValuePair<string, string>> setting in environment
-                     .Where(p => p.Key.StartsWith("Knowledge__", StringComparison.OrdinalIgnoreCase)
-                                 && !SystemConfig.IsSearchTime(p.Key.Replace("__", ":")))
-                     .GroupBy(p => p.Key, StringComparer.OrdinalIgnoreCase)
+                     .GroupBy(p => p.Key.Replace("__", ":"), StringComparer.OrdinalIgnoreCase)
+                     .Where(g => g.Key.StartsWith("Knowledge:", StringComparison.OrdinalIgnoreCase)
+                                 && !SystemConfig.IsSearchTime(g.Key))
                      .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase))
         {
             // The host ignores case and keeps whichever spelling it reads last, in no fixed order. With two

@@ -119,21 +119,31 @@ public class IndexCacheKeyTests : IDisposable
         Key(env: new Dictionary<string, string> { ["NO_PROXY"] = "a", ["no_proxy"] = "b" }).Should().Be(Key());
 
     [Fact]
-    public void Compute_KnowledgeVariableInBothCasesWithOneValue_CountsOnce() =>
-        Key(env: new Dictionary<string, string> { ["Knowledge__Chunking__MaxChunkSize"] = "256", ["KNOWLEDGE__CHUNKING__MAXCHUNKSIZE"] = "256" })
+    public void Compute_KnowledgeVariableWithColons_IsTheSameSetting() =>
+        Key(env: new Dictionary<string, string> { ["Knowledge:Chunking:MaxChunkSize"] = "256" })
+            .Should().Be(Key(env: new Dictionary<string, string> { ["Knowledge__Chunking__MaxChunkSize"] = "256" }))
+            .And.NotBe(Key());
+
+    [Theory]
+    [InlineData("KNOWLEDGE__CHUNKING__MAXCHUNKSIZE")]
+    [InlineData("Knowledge:Chunking:MaxChunkSize")]
+    public void Compute_KnowledgeVariableInTwoSpellingsWithOneValue_CountsOnce(string other) =>
+        Key(env: new Dictionary<string, string> { ["Knowledge__Chunking__MaxChunkSize"] = "256", [other] = "256" })
             .Should().Be(Key(env: new Dictionary<string, string> { ["Knowledge__Chunking__MaxChunkSize"] = "256" }));
 
-    [Fact]
-    public void Compute_KnowledgeVariableInBothCasesWithTwoValues_RefusesAndNamesBoth()
+    [Theory]
+    [InlineData("KNOWLEDGE__CHUNKING__MAXCHUNKSIZE")]
+    [InlineData("Knowledge:Chunking:MaxChunkSize")]
+    public void Compute_KnowledgeVariableInTwoSpellingsWithTwoValues_RefusesAndNamesBoth(string other)
     {
         Action compute = () => Key(env: new Dictionary<string, string>
         {
             ["Knowledge__Chunking__MaxChunkSize"] = "256",
-            ["KNOWLEDGE__CHUNKING__MAXCHUNKSIZE"] = "512",
+            [other] = "512",
         });
 
         compute.Should().Throw<InvalidOperationException>()
-            .WithMessage("*KNOWLEDGE__CHUNKING__MAXCHUNKSIZE and Knowledge__Chunking__MaxChunkSize*");
+            .WithMessage($"*{other} and Knowledge__Chunking__MaxChunkSize*");
     }
 }
 
