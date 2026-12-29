@@ -113,6 +113,28 @@ public class IndexCacheKeyTests : IDisposable
 
         IndexCacheKey.Compute(Plain, other, source, NoEnv).Should().NotBe(IndexCacheKey.Compute(Plain, Datasets, source, NoEnv));
     }
+
+    [Fact]
+    public void Compute_OtherVariableInBothCases_KeepsTheKey() =>
+        Key(env: new Dictionary<string, string> { ["NO_PROXY"] = "a", ["no_proxy"] = "b" }).Should().Be(Key());
+
+    [Fact]
+    public void Compute_KnowledgeVariableInBothCasesWithOneValue_CountsOnce() =>
+        Key(env: new Dictionary<string, string> { ["Knowledge__Chunking__MaxChunkSize"] = "256", ["KNOWLEDGE__CHUNKING__MAXCHUNKSIZE"] = "256" })
+            .Should().Be(Key(env: new Dictionary<string, string> { ["Knowledge__Chunking__MaxChunkSize"] = "256" }));
+
+    [Fact]
+    public void Compute_KnowledgeVariableInBothCasesWithTwoValues_RefusesAndNamesBoth()
+    {
+        Action compute = () => Key(env: new Dictionary<string, string>
+        {
+            ["Knowledge__Chunking__MaxChunkSize"] = "256",
+            ["KNOWLEDGE__CHUNKING__MAXCHUNKSIZE"] = "512",
+        });
+
+        compute.Should().Throw<InvalidOperationException>()
+            .WithMessage("*KNOWLEDGE__CHUNKING__MAXCHUNKSIZE and Knowledge__Chunking__MaxChunkSize*");
+    }
 }
 
 /// <summary>
@@ -141,5 +163,36 @@ public class IndexCacheKeyGitRepoTests : IndexCacheKeyTests
         Write("src/Connapse.Ingestion/models.cache", "runtime");
 
         Key().Should().Be(before);
+    }
+}
+
+/// <summary>Changes the process's own environment, so it runs alone.</summary>
+[Trait("Category", "Unit")]
+[Collection(EvalHostCollection.Name)]
+public class IndexCacheKeyEnvironmentTests
+{
+    [Fact]
+    public void CurrentEnvironment_SameNameInBothCases_KeepsBothAndGivesAKey()
+    {
+        string? upper = Environment.GetEnvironmentVariable("NO_PROXY");
+        string? lower = Environment.GetEnvironmentVariable("no_proxy");
+        try
+        {
+            Environment.SetEnvironmentVariable("NO_PROXY", "localhost,127.0.0.1");
+            Environment.SetEnvironmentVariable("no_proxy", "localhost");
+
+            IReadOnlyDictionary<string, string> env = IndexCacheKey.CurrentEnvironment();
+
+            // Windows has one variable for both spellings, so only the last value is left there.
+            env.Where(p => p.Key.Equals("NO_PROXY", StringComparison.OrdinalIgnoreCase)).Select(p => p.Value)
+                .Should().BeEquivalentTo(OperatingSystem.IsWindows() ? ["localhost"] : new[] { "localhost,127.0.0.1", "localhost" });
+            IndexCacheKey.Compute(new SystemConfig("a", SearchMode.Hybrid, new Dictionary<string, string>()), [], "source", env)
+                .Should().NotBeEmpty();
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("NO_PROXY", upper);
+            Environment.SetEnvironmentVariable("no_proxy", lower);
+        }
     }
 }
