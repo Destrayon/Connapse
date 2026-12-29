@@ -15,7 +15,7 @@ backed by a folder of files. It exists to test Connapse against and to read as a
 ## Run it
 
 ```bash
-docker build -t connapse-custom-source-example samples/Connapse.CustomSource.Example
+docker build --pull -t connapse-custom-source-example samples/Connapse.CustomSource.Example
 ```
 
 ```bash

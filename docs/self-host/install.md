@@ -45,10 +45,11 @@ Data lives in the named volumes `pgdata`, `miniodata`, `ollamadata`, `rerankerda
    curl -LO https://github.com/Destrayon/Connapse/releases/latest/download/docker-compose.yml
    docker compose up -d
 
-   # From source. A clone uses the prebuilt image too, until you add --build:
+   # From source. A clone uses the prebuilt image too, until you build your own:
    git clone https://github.com/Destrayon/Connapse.git
    cd Connapse
-   docker compose up -d --build
+   docker compose build --pull
+   docker compose up -d
    ```
 
    Nothing else is needed for a working server. The first start makes every password, and the model downloads on its own.
