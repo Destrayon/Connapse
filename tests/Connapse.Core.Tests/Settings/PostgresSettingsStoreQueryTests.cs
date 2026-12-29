@@ -15,6 +15,7 @@ namespace Connapse.Core.Tests.Settings;
 /// that refuses the connection is enough to show whether it fires.
 /// </summary>
 [Trait("Category", "Unit")]
+[Trait("Size", "Medium")]
 public class PostgresSettingsStoreQueryTests
 {
     [Fact]
