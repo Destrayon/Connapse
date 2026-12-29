@@ -34,8 +34,9 @@ public static class ServiceCollectionExtensions
         // A deployment opts in by replacing this with a resolver that resolves something.
         services.TryAddScoped<ISearchScopeResolver, UnrestrictedScopeResolver>();
 
-        // The same default for the check on each result: without the storage layer there is nothing to check.
-        // AddConnapseStorage registers the real check with AddScoped, so that one wins in either order.
+        // The same default for the check on each result: it checks nothing. AddConnapseStorage registers the
+        // real check with AddScoped, so that one wins in either order. A host that brings its own store with
+        // permissions must register its own check, as it must for the resolver above.
         services.TryAddScoped<ISearchResultVerifier, NoOpSearchResultVerifier>();
 
         // Register rerankers
