@@ -109,7 +109,7 @@ else
                 The example server in <code>samples/Connapse.CustomSource.Example</code> answers every part of the
                 protocol from a folder of files. Run it on Connapse's Docker network:
             </p>
-            <pre class="small mb-2 text-wrap"><code>docker build -t connapse-custom-source-example samples/Connapse.CustomSource.Example
+            <pre class="small mb-2 text-wrap"><code>docker build --pull -t connapse-custom-source-example samples/Connapse.CustomSource.Example
 docker run -d --name cs-example --network &lt;connapse-project&gt;_backend connapse-custom-source-example</code></pre>
             <p class="small mb-0">
                 Then use the address <code>http://cs-example:8080</code> and the token <code>change-me-example-token</code>,

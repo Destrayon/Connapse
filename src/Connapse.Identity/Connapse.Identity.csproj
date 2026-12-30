@@ -29,6 +29,16 @@
     <PackageReference Include="Microsoft.IdentityModel.Protocols" Version="8.19.2" />
     <PackageReference Include="Microsoft.IdentityModel.Protocols.OpenIdConnect" Version="8.19.2" />
     <PackageReference Include="System.IdentityModel.Tokens.Jwt" Version="8.19.2" />
+
+    <!--
+      Microsoft.IdentityModel.Tokens 8.19.2 asks for Microsoft.Bcl.Cryptography 10.0.2, which is inside
+      GHSA-jhxf-6qff-p2jg (CVE-2026-128145), fixed in 10.0.16. Unlike Xml and Pkcs, the shared framework
+      does not carry this package, so the published app ships a copy. Pinned here, where the family enters,
+      so every project above gets the fixed version. Remove once the set above moves to 8.26.0 or later,
+      which asks for 10.0.16 itself.
+    -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
+
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.15" />
     <PackageReference Include="Microsoft.AspNetCore.Identity.EntityFrameworkCore" Version="10.0.16" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.2">

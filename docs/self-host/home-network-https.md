@@ -86,7 +86,8 @@ If a client refuses the server, or you want the UI and tokens encrypted on your 
    Start with both files:
 
    ```bash
-   docker compose -f docker-compose.yml -f docker-compose.https.yml up -d --build
+   docker compose -f docker-compose.yml -f docker-compose.https.yml build --pull
+   docker compose -f docker-compose.yml -f docker-compose.https.yml up -d
    ```
 
    `caddydata` keeps the certificate and its key, so a restart doesn't request a new one. If `docker compose logs caddy` shows `API token appears invalid`, the token in `.env` is mistyped or missing: the Cloudflare plugin checks its format before Caddy starts.
