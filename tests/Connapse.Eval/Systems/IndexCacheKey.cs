@@ -43,18 +43,32 @@ public static class IndexCacheKey
             foreach ((string file, string hash) in hashes.OrderBy(p => p.Key, StringComparer.Ordinal))
                 canonical.Append("  ").Append(file).Append('=').Append(hash).Append('\n');
         }
-        foreach ((string key, string value) in environment
-                     .Where(p => p.Key.StartsWith("Knowledge__", StringComparison.OrdinalIgnoreCase)
-                                 && !SystemConfig.IsSearchTime(p.Key.Replace("__", ":")))
-                     .OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase))
-            canonical.Append("env=").Append(key.ToLowerInvariant()).Append('=').Append(value).Append('\n');
+        // The host reads "__" in a name as ":", so both separators name one setting.
+        foreach (IGrouping<string, KeyValuePair<string, string>> setting in environment
+                     .GroupBy(p => p.Key.Replace("__", ":"), StringComparer.OrdinalIgnoreCase)
+                     .Where(g => g.Key.StartsWith("Knowledge:", StringComparison.OrdinalIgnoreCase)
+                                 && !SystemConfig.IsSearchTime(g.Key))
+                     .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            // The host ignores case and keeps whichever spelling it reads last, in no fixed order. With two
+            // values, no key could say which one shaped the index.
+            string[] values = setting.Select(p => p.Value).Distinct(StringComparer.Ordinal).ToArray();
+            if (values.Length > 1)
+                throw new InvalidOperationException(
+                    $"The environment variables {string.Join(" and ", setting.Select(p => p.Key).Order(StringComparer.Ordinal))} "
+                    + "are the same setting with different values. Remove all but one.");
+            canonical.Append("env=").Append(setting.Key.ToLowerInvariant()).Append('=').Append(values[0]).Append('\n');
+        }
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(canonical.ToString())))[..24];
     }
 
-    /// <summary>The process's environment variables, as <see cref="Compute"/> takes them.</summary>
+    /// <summary>
+    /// The process's environment variables, as <see cref="Compute"/> takes them. Names keep their case: outside
+    /// Windows, <c>NO_PROXY</c> and <c>no_proxy</c> are two variables, and both are often set.
+    /// </summary>
     public static IReadOnlyDictionary<string, string> CurrentEnvironment() =>
         Environment.GetEnvironmentVariables().Cast<DictionaryEntry>()
-            .ToDictionary(e => (string)e.Key, e => e.Value?.ToString() ?? "", StringComparer.OrdinalIgnoreCase);
+            .ToDictionary(e => (string)e.Key, e => e.Value?.ToString() ?? "", StringComparer.Ordinal);
 
     /// <summary>
     /// Folders the host writes while it runs (CON-153): the Data Protection key ring and connector state
