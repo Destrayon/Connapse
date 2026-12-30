@@ -32,6 +32,14 @@ public sealed record ExampleConfig
     public string? ConnapseIssuer { get; init; }
     public string? ProviderId { get; init; }
     public string? PublicBaseUrl { get; init; }
+
+    /// <summary>The URL (or file path) of the deployment's signature keys. When set, unsigned requests are refused.</summary>
+    public string? SignatureKeys { get; init; }
+
+    /// <summary>The signature to check: <c>connapse-pq</c> (ML-DSA-65) or <c>connapse</c> (ECDSA P-256).</summary>
+    public string SignatureLabel { get; init; } = "connapse-pq";
+
+    public int SignatureMaxAgeSeconds { get; init; } = 300;
     public List<ScopeConfig> Scopes { get; init; } = [];
     public Dictionary<string, List<string>> Grants { get; init; } = [];
     public Dictionary<string, List<string>> Denies { get; init; } = [];

@@ -6,7 +6,7 @@ public static class PermissionEndpoints
 {
     public static void MapPermissionEndpoints(this IEndpointRouteBuilder app)
     {
-        RouteGroupBuilder access = app.MapGroup("/access/v1").AddEndpointFilter<BearerTokenFilter>();
+        RouteGroupBuilder access = app.MapGroup("/access/v1").AddEndpointFilter<BearerTokenFilter>().RequireRequestSignature();
         access.MapPost("/search/resource", SearchResources);
         access.MapPost("/evaluations", Evaluate);
     }
