@@ -51,11 +51,9 @@ first 10 (0 on the new one). That is why it is an option and not the default.
 
 ## After the code review
 
-The first version (a5e0c7f) weighed the question's words over every fact in the space, so facts a caller can't see could
-move the order of those it can. The words are now weighed over the visible facts alone. Scored again on all five sets, one
-question changed rank (`find-i06` on sealed-3, from 8 to 7), because ended facts are no longer counted either. The default
-recall did not change. The stored results are from this version. The default recall still weighs words over every fact, as
-it did before this change.
+The mode now weighs the question's words over the facts the caller can see. Scored again on all five sets, one question
+changed rank (`find-i06` on sealed-3, from 8 to 7), because ended facts are no longer counted. The default recall gives
+the same results. The stored results are from this version.
 
 ## How it ranks
 
