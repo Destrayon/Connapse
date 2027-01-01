@@ -65,7 +65,7 @@ public sealed partial class PostgresMemoryStore
         if (candidates.Count == 0)
             return new MemoryClosest([], 0);
 
-        Dictionary<Guid, double> words = await WordScoresAsync(context, query, rows, ct);
+        Dictionary<Guid, double> words = await WordScoresAsync(context, query, rows, [.. candidates.Select(c => c.Id)], ct);
         List<Guid> top = [.. Closest(candidates, words).Take(take)];
         Dictionary<Guid, MemoryFactEntity> found = await rows.Where(f => top.Contains(f.Id)).Include(f => f.Sources).ToDictionaryAsync(f => f.Id, ct);
         return new MemoryClosest(
@@ -101,19 +101,20 @@ public sealed partial class PostgresMemoryStore
     /// <summary>
     /// How well each fact matches the text's words, from 1 for the best match down; facts that match none are left out.
     /// One container uses its relevance score; several use the order a recall by words across them gives.
+    /// Words are counted over the candidates alone, so a fact the caller can't see never moves one it can.
     /// </summary>
     private async Task<Dictionary<Guid, double>> WordScoresAsync(
-        KnowledgeDbContext context, MemoryQuery query, IQueryable<MemoryFactEntity> rows, CancellationToken ct)
+        KnowledgeDbContext context, MemoryQuery query, IQueryable<MemoryFactEntity> rows, Guid[] candidates, CancellationToken ct)
     {
         Guid[] containers = [.. query.Containers.Distinct()];
         if (containers.Length > 1)
         {
             if (QueryWords(query.Text).Count == 0)
                 return [];
-            List<MemoryFactEntity> ranked = await RankedAsync(context, query, rows, 0, MaxWordMatches, ct);
+            List<MemoryFactEntity> ranked = await RankedAsync(context, query, rows, 0, MaxWordMatches, ct, candidates);
             return ranked.Select((f, i) => (f.Id, Score: 1 - ((double)i / ranked.Count))).ToDictionary(r => r.Id, r => r.Score);
         }
-        if (await PlanAsync(context, containers[0], rows, query.Text, clock.GetUtcNow(), ct) is not { } plan)
+        if (await PlanAsync(context, containers[0], rows, query.Text, clock.GetUtcNow(), ct, candidates) is not { } plan)
             return [];
         Dictionary<Guid, float> scores = await rows.Where(plan.Where).Select(WithScore(plan.Score)).ToDictionaryAsync(s => s.Id, s => s.Score, ct);
         float most = scores.Count == 0 ? 0 : scores.Values.Max();

@@ -143,6 +143,29 @@ public sealed class MemoryMeaningTests(SharedWebAppFixture fixture) : IDisposabl
         (await Service(provider, new Access { Fail = true }).RecallAsync(Ask(space), Me)).Should().Be(MemoryRecall.DeniedResult);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RecallAsync_HiddenFactsSharingTheQuestionsWords_DoNotMoveTheVisibleOnes(bool severalSpaces)
+    {
+        Guid space = await SpaceAsync(), other = await SpaceAsync();
+        // Equally close in meaning (same topic, same length), so only the weight of the words "amber" and "cobalt" orders them.
+        for (int i = 0; i < 10; i++)
+            await AddAsync(space, $"Filler{i}", "height", i < 4 ? "cobalt and more words" : "nothing to see at all");
+        await AddAsync(space, "Kestrel", "colour", "cobalt");
+        await AddAsync(space, "Mistral", "colour", "amber1");
+        MemoryQuery query = new(space, Text: "amber1 cobalt", Limit: 100, Mode: MemoryRecallMode.Meaning,
+            ContainerIds: severalSpaces ? [space, other] : null);
+        MemoryService service = Service(new TopicProvider());
+        List<Guid> before = [.. (await service.RecallAsync(query, Me)).Facts.Select(f => f.Fact.Id)];
+
+        string hidden = Guid.NewGuid().ToString();
+        for (int i = 0; i < 40; i++)
+            await AddAsync(space, $"Secret{i}", "colour", "amber1", source: hidden);
+
+        (await service.RecallAsync(query, Me)).Facts.Select(f => f.Fact.Id).Should().Equal(before);
+    }
+
     [Fact]
     public async Task ForgetAsync_FactWithAVector_DeletesTheVectorOfEveryVersion()
     {

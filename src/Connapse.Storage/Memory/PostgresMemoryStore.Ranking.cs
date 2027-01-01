@@ -42,18 +42,20 @@ public sealed partial class PostgresMemoryStore
 
     /// <summary>
     /// The plan for <paramref name="text"/> in one container, or null when it has no words. <paramref name="rows"/> are
-    /// the facts the caller may see, which decide the subjects that bring their other facts.
+    /// the facts the caller may see, which decide the subjects that bring their other facts. With <paramref name="counted"/>, only those facts
+    /// are counted and searched for similar words, so no other fact can move the ranking; without it, all the space's are.
     /// </summary>
     private static async Task<SearchPlan?> PlanAsync(
-        KnowledgeDbContext context, Guid containerId, IQueryable<MemoryFactEntity> rows, string? text, DateTimeOffset now, CancellationToken ct)
+        KnowledgeDbContext context, Guid containerId, IQueryable<MemoryFactEntity> rows, string? text, DateTimeOffset now, CancellationToken ct,
+        Guid[]? counted = null)
     {
         IReadOnlyList<string> words = QueryWords(text);
         if (words.Count == 0)
             return null;
-        List<TermCount> counts = await CountTermsAsync(context, containerId, words, ct);
+        List<TermCount> counts = await CountTermsAsync(context, containerId, words, counted, ct);
         List<SearchTerm> terms = Terms(words, counts, out List<string> unmatched);
         if (unmatched.Count > 0)
-            terms.AddRange(await SimilarTermsAsync(context, containerId, unmatched, ct));
+            terms.AddRange(await SimilarTermsAsync(context, containerId, unmatched, counted, ct));
 
         // A word most facts share still ranks (with little weight) but no longer decides what matches, as before.
         HashSet<string> matching = [.. Distinctive(words, [.. counts.Select(c => new WordCount { Word = c.Word, Matches = c.Matches, Facts = c.Facts })])];
@@ -115,8 +117,10 @@ public sealed partial class PostgresMemoryStore
     /// over the space's current facts, with each word's query built once.
     /// </summary>
     private static async Task<List<TermCount>> CountTermsAsync(
-        KnowledgeDbContext context, Guid containerId, IReadOnlyList<string> words, CancellationToken ct)
+        KnowledgeDbContext context, Guid containerId, IReadOnlyList<string> words, Guid[]? counted, CancellationToken ct)
     {
+        bool every = counted is null;
+        Guid[] only = counted ?? [];
         string[] all = [.. words];
         int minLength = MinPartialLength;
         return await context.Database.SqlQuery<TermCount>($"""
@@ -129,6 +133,7 @@ public sealed partial class PostgresMemoryStore
                    count(f.id) FILTER (WHERE w.p IS NOT NULL AND f.search_vector @@ w.p)::int AS "PrefixMatches",
                    count(f.id)::int AS "Facts"
             FROM w LEFT JOIN memory_facts f ON f.container_id = {containerId} AND f.superseded_at IS NULL
+                AND ({every} OR f.id = ANY({only}))
             GROUP BY w.word, w.q
             """).ToListAsync(ct);
     }
@@ -138,18 +143,21 @@ public sealed partial class PostgresMemoryStore
     /// words are its facts' lexemes, which hold only letters and digits since punctuation became spaces before parsing.
     /// </summary>
     private static async Task<List<SearchTerm>> SimilarTermsAsync(
-        KnowledgeDbContext context, Guid containerId, IReadOnlyList<string> unmatched, CancellationToken ct)
+        KnowledgeDbContext context, Guid containerId, IReadOnlyList<string> unmatched, Guid[]? counted, CancellationToken ct)
     {
+        bool every = counted is null;
+        Guid[] only = counted ?? [];
         int minLength = MinPartialLength;
         List<string> lexemes = await context.Database.SqlQuery<string>($"""
             SELECT DISTINCT u.lexeme AS "Value"
             FROM memory_facts f, unnest(f.search_vector) AS u
             WHERE f.container_id = {containerId} AND f.superseded_at IS NULL AND length(u.lexeme) >= {minLength}
+              AND ({every} OR f.id = ANY({only}))
             """).ToListAsync(ct);
         List<string> chosen = [.. unmatched.SelectMany(w => Similar(w, lexemes)).Distinct(StringComparer.Ordinal)];
         if (chosen.Count == 0)
             return [];
-        List<TermCount> counts = await CountTermsAsync(context, containerId, chosen, ct);
+        List<TermCount> counts = await CountTermsAsync(context, containerId, chosen, counted, ct);
         return [.. counts.Where(c => c.Matches > 0).Select(c => new SearchTerm(c.Word, Idf(c.Facts, c.Matches) * PartialWeight))];
     }
 

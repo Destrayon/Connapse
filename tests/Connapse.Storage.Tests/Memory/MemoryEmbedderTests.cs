@@ -42,8 +42,17 @@ public class MemoryEmbedderTests
         };
     }
 
-    private void Missing(int count) => store.WithoutVectorAsync(default!, default!, default!, default, default).ReturnsForAnyArgs(
-        [.. Enumerable.Range(0, count).Select(i => new MemoryFactText(Guid.NewGuid(), "Halcyon", "tech lead", $"Person {i}"))]);
+    private List<MemoryFactText> Missing(int count)
+    {
+        List<MemoryFactText> missing = [.. Enumerable.Range(0, count).Select(i => new MemoryFactText(Guid.NewGuid(), "Halcyon", "tech lead", $"Person {i}"))];
+        store.WithoutVectorAsync(default!, default!, default!, default, default).ReturnsForAnyArgs(c => [.. missing.Take(c.Arg<int>())]);
+        store.SaveVectorsAsync(default!, default!, default).ReturnsForAnyArgs(Task.CompletedTask).AndDoes(c =>
+        {
+            HashSet<Guid> saved = [.. c.Arg<IReadOnlyList<(Guid FactId, float[] Embedding)>>().Select(v => v.FactId)];
+            missing.RemoveAll(f => saved.Contains(f.Id));
+        });
+        return missing;
+    }
 
     [Fact]
     public async Task ClosestAsync_FactsWithoutAVector_AreEmbeddedAsDocumentsInBatchesAndSaved()
@@ -60,7 +69,49 @@ public class MemoryEmbedderTests
             EmbeddingInputType.Document, Arg.Any<CancellationToken>());
         await store.Received(1).SaveVectorsAsync(model, Arg.Is<IReadOnlyList<(Guid, float[])>>(v => v.Count == MemoryEmbedder.BatchSize), Arg.Any<CancellationToken>());
         await store.Received(1).SaveVectorsAsync(model, Arg.Is<IReadOnlyList<(Guid, float[])>>(v => v.Count == 1), Arg.Any<CancellationToken>());
-        await store.Received(1).WithoutVectorAsync(Question, Viewer, model, MemoryEmbedder.MaxFactsPerRecall, Arg.Any<CancellationToken>());
+        await store.Received().WithoutVectorAsync(Question, Viewer, model, MemoryEmbedder.BatchSize, Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task ClosestAsync_MoreFactsThanTheLimit_EmbedsOnlyTheLimit()
+    {
+        List<MemoryFactText> missing = Missing(MemoryEmbedder.MaxFactsPerRecall + 7);
+
+        await Embedder().ClosestAsync(store, Question, Viewer, 10, default);
+
+        missing.Should().HaveCount(7);
+    }
+
+    [Fact]
+    public async Task ClosestAsync_FactForgottenWhileAnEarlierBatchIsEmbedded_IsNotSent()
+    {
+        List<MemoryFactText> missing = Missing(MemoryEmbedder.BatchSize + 2);
+        List<string> sent = [];
+        provider.EmbedBatchAsync([], default, default).ReturnsForAnyArgs(c =>
+        {
+            string[] texts = [.. c.Arg<IEnumerable<string>>()];
+            sent.AddRange(texts);
+            missing.RemoveAll(f => f.Value == $"Person {MemoryEmbedder.BatchSize}");
+            return (IReadOnlyList<float[]>)[.. texts.Select(_ => new[] { 0f, 1f })];
+        });
+
+        await Embedder().ClosestAsync(store, Question, Viewer, 10, default);
+
+        sent.Should().HaveCount(MemoryEmbedder.BatchSize + 1).And.NotContain($"Halcyon's tech lead is Person {MemoryEmbedder.BatchSize}");
+    }
+
+    [Fact]
+    public async Task ClosestAsync_ProviderIgnoresCancellation_StopsWaitingAtTheBudget()
+    {
+        provider.EmbedAsync(default!, default, default).ReturnsForAnyArgs(new TaskCompletionSource<float[]>().Task);
+        (await Embedder(budget: TimeSpan.FromMilliseconds(50)).ClosestAsync(store, Question, Viewer, 10, default)
+            .WaitAsync(TimeSpan.FromSeconds(10))).Should().BeNull();
+
+        provider.EmbedAsync(default!, default, default).ReturnsForAnyArgs([1f, 0f]);
+        provider.EmbedBatchAsync([], default, default).ReturnsForAnyArgs(new TaskCompletionSource<IReadOnlyList<float[]>>().Task);
+        Missing(2);
+        (await Embedder(budget: TimeSpan.FromMilliseconds(50)).ClosestAsync(store, Question, Viewer, 10, default)
+            .WaitAsync(TimeSpan.FromSeconds(10))).Should().NotBeNull();
     }
 
     [Fact]

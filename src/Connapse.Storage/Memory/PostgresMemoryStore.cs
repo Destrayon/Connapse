@@ -249,12 +249,13 @@ public sealed partial class PostgresMemoryStore(IDbContextFactory<KnowledgeDbCon
 
     /// <summary>One page of <paramref name="rows"/>, with their sources, in the order the words of <paramref name="query"/>'s text give.</summary>
     private static async Task<List<MemoryFactEntity>> RankedAsync(
-        KnowledgeDbContext context, MemoryQuery query, IQueryable<MemoryFactEntity> rows, int skip, int take, CancellationToken ct)
+        KnowledgeDbContext context, MemoryQuery query, IQueryable<MemoryFactEntity> rows, int skip, int take, CancellationToken ct,
+        Guid[]? counted = null)
     {
         Guid[] containers = [.. query.Containers.Distinct()];
         IReadOnlyList<string> words = QueryWords(query.Text);
         if (containers.Length > 1 && words.Count > 0)
-            return await RankedAcrossAsync(context, rows, containers, words, skip, take, ct);
+            return await RankedAcrossAsync(context, rows, containers, words, skip, take, counted, ct);
 
         string? terms = TsQuery(await DistinctiveWordsAsync(context, containers[0], words, ct));
         IQueryable<MemoryFactEntity> ordered;
@@ -359,8 +360,10 @@ public sealed partial class PostgresMemoryStore(IDbContextFactory<KnowledgeDbCon
     /// One statement ranks every container, each with its own words, so the page is read from one snapshot.
     /// </summary>
     private static async Task<List<MemoryFactEntity>> RankedAcrossAsync(KnowledgeDbContext context,
-        IQueryable<MemoryFactEntity> rows, Guid[] containers, IReadOnlyList<string> words, int skip, int take, CancellationToken ct)
+        IQueryable<MemoryFactEntity> rows, Guid[] containers, IReadOnlyList<string> words, int skip, int take, Guid[]? counted, CancellationToken ct)
     {
+        bool every = counted is null;
+        Guid[] only = counted ?? [];
         string[] all = [.. words];
         // One pass over the containers' facts: for each word, how many facts it matches in each container, and how many facts there are.
         List<ContainerWordCount> counts = await context.Database.SqlQuery<ContainerWordCount>($"""
@@ -368,7 +371,7 @@ public sealed partial class PostgresMemoryStore(IDbContextFactory<KnowledgeDbCon
                 count(*) FILTER (WHERE f.search_vector @@ w.query)::int AS "Matches", count(*)::int AS "Facts"
             FROM memory_facts f
             CROSS JOIN (SELECT DISTINCT word, to_tsquery('english', word) AS query FROM unnest({all}) AS word) w
-            WHERE f.container_id = ANY({containers})
+            WHERE f.container_id = ANY({containers}) AND ({every} OR f.id = ANY({only}))
             GROUP BY f.container_id, w.word
             """).ToListAsync(ct);
 

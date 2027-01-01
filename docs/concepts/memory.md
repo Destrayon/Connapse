@@ -63,7 +63,7 @@ It is off unless a recall asks for it, because it trades some things away:
 
 If the embedding model can't be reached, the recall matches words as usual and says so.
 
-The mode changes nothing about who sees what. Only facts the caller can see are embedded for them, compared or counted. Forgetting a fact deletes its vector with it.
+The mode changes nothing about who sees what. Only facts the caller can see are embedded for them, compared or counted. Forgetting a fact deletes its vector with it. Connapse can't take back text already sent to a hosted provider, including a fact forgotten while a recall is sending it.
 
 ## Who sees a fact
 

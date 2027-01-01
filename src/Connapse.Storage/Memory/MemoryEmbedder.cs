@@ -43,7 +43,8 @@ public sealed class MemoryEmbedder(
             budget.CancelAfter(QuestionBudget);
             recipe = EmbeddingIdentity.For(settings.CurrentValue);
             embeddings = provider();
-            asked = await embeddings.EmbedAsync(Cut(query.Text!.Trim()), EmbeddingInputType.Query, budget.Token);
+            // Waiting stops at the budget even when the provider ignores the cancellation.
+            asked = await embeddings.EmbedAsync(Cut(query.Text!.Trim()), EmbeddingInputType.Query, budget.Token).WaitAsync(budget.Token);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
@@ -61,25 +62,30 @@ public sealed class MemoryEmbedder(
     private async Task EmbedFactsAsync(IMemoryStore store, MemoryQuery query, MemoryViewer viewer, IEmbeddingProvider embeddings,
         string model, int dimensions, CancellationToken ct)
     {
-        IReadOnlyList<MemoryFactText> missing = await store.WithoutVectorAsync(query, viewer, model, MaxFactsPerRecall, ct);
-        if (missing.Count == 0)
-            return;
         using CancellationTokenSource budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         budget.CancelAfter(FactsBudget);
-        try
+        int left = MaxFactsPerRecall;
+        while (left > 0)
         {
-            foreach (MemoryFactText[] batch in missing.Chunk(BatchSize))
+            // Read again for each batch, just before it is sent, so a fact forgotten while earlier batches were embedded stays here.
+            IReadOnlyList<MemoryFactText> batch = await store.WithoutVectorAsync(query, viewer, model, Math.Min(BatchSize, left), ct);
+            if (batch.Count == 0)
+                return;
+            left -= batch.Count;
+            try
             {
-                IReadOnlyList<float[]> made = await embeddings.EmbedBatchAsync(batch.Select(Text), EmbeddingInputType.Document, budget.Token);
-                if (made.Count != batch.Length || made.Any(v => v.Length != dimensions))
+                IReadOnlyList<float[]> made = await embeddings
+                    .EmbedBatchAsync(batch.Select(Text), EmbeddingInputType.Document, budget.Token).WaitAsync(budget.Token);
+                if (made.Count != batch.Count || made.Any(v => v.Length != dimensions))
                     throw new InvalidOperationException("The embedding provider returned vectors that do not match what was asked.");
                 await store.SaveVectorsAsync(model, [.. batch.Zip(made, (fact, vector) => (fact.Id, vector))], budget.Token);
             }
-        }
-        catch (Exception ex) when (!ct.IsCancellationRequested)
-        {
-            // The facts embedded so far are kept, and the answer says how many were not compared.
-            logger.LogWarning(ex, "Could not embed every memory fact a recall by meaning needs; comparing those it has");
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                // The facts embedded so far are kept, and the answer says how many were not compared.
+                logger.LogWarning(ex, "Could not embed every memory fact a recall by meaning needs; comparing those it has");
+                return;
+            }
         }
     }
 
