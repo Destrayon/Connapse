@@ -1,0 +1,143 @@
+{
+  "dataset": "memory-agent-sealed-2",
+  "search": "memory",
+  "config": "keyword",
+  "split": "test",
+  "model": "claude-sonnet-5-5",
+  "effort": "medium",
+  "repetitions": 3,
+  "arm": "retrieval",
+  "recallMode": "meaning",
+  "facts": 252,
+  "retrieval": {
+    "tasks": 76,
+    "answerable": {
+      "tasks": 68,
+      "hit@1": 0.5294,
+      "hit@10": 0.9118,
+      "mrr@10": 0.6651
+    },
+    "hard": {
+      "tasks": 60,
+      "hit@1": 0.4667,
+      "hit@10": 0.9,
+      "mrr@10": 0.6205
+    },
+    "kinds": {
+      "absent": {
+        "tasks": 8,
+        "returnedAny": 1
+      },
+      "exact": {
+        "tasks": 8,
+        "hit@1": 1,
+        "hit@10": 1,
+        "mrr@10": 1
+      },
+      "indirect": {
+        "tasks": 18,
+        "hit@1": 0.1667,
+        "hit@10": 0.7778,
+        "mrr@10": 0.3885
+      },
+      "partial": {
+        "tasks": 12,
+        "hit@1": 0.25,
+        "hit@10": 0.8333,
+        "mrr@10": 0.414
+      },
+      "reworded": {
+        "tasks": 30,
+        "hit@1": 0.7333,
+        "hit@10": 1,
+        "mrr@10": 0.8422
+      }
+    },
+    "latencyMs": {
+      "p50": 102.4698,
+      "p95": 593.2404
+    },
+    "perTask": {
+      "find-e01": 1,
+      "find-e02": 1,
+      "find-e03": 1,
+      "find-e04": 1,
+      "find-e05": 1,
+      "find-e06": 1,
+      "find-e07": 1,
+      "find-e08": 1,
+      "find-r01": 2,
+      "find-r02": 1,
+      "find-r03": 10,
+      "find-r04": 1,
+      "find-r05": 1,
+      "find-r06": 1,
+      "find-r07": 1,
+      "find-r08": 1,
+      "find-r09": 1,
+      "find-r10": 1,
+      "find-r11": 1,
+      "find-r12": 1,
+      "find-r13": 1,
+      "find-r14": 3,
+      "find-r15": 1,
+      "find-r16": 1,
+      "find-r17": 2,
+      "find-r18": 1,
+      "find-r19": 1,
+      "find-r20": 1,
+      "find-r21": 1,
+      "find-r22": 1,
+      "find-r23": 1,
+      "find-r24": 2,
+      "find-r25": 2,
+      "find-r26": 1,
+      "find-r27": 1,
+      "find-r28": 1,
+      "find-r29": 3,
+      "find-r30": 2,
+      "find-i01": 17,
+      "find-i02": 10,
+      "find-i03": 14,
+      "find-i04": 2,
+      "find-i05": 1,
+      "find-i06": 2,
+      "find-i07": 16,
+      "find-i08": 0,
+      "find-i09": 3,
+      "find-i10": 6,
+      "find-i11": 1,
+      "find-i12": 7,
+      "find-i13": 2,
+      "find-i14": 2,
+      "find-i15": 2,
+      "find-i16": 4,
+      "find-i17": 2,
+      "find-i18": 1,
+      "find-p01": 3,
+      "find-p02": 5,
+      "find-p03": 1,
+      "find-p04": 3,
+      "find-p05": 2,
+      "find-p06": 19,
+      "find-p07": 3,
+      "find-p08": 8,
+      "find-p09": 0,
+      "find-p10": 1,
+      "find-p11": 7,
+      "find-p12": 1,
+      "find-a01": 0,
+      "find-a02": 0,
+      "find-a03": 0,
+      "find-a04": 0,
+      "find-a05": 0,
+      "find-a06": 0,
+      "find-a07": 0,
+      "find-a08": 0
+    }
+  },
+  "conforming": false,
+  "diagnosticOnly": [
+    "arm is retrieval, not all"
+  ]
+}

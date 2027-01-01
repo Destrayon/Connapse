@@ -7,6 +7,7 @@ using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using NSubstitute;
 using Xunit;
 
@@ -265,6 +266,32 @@ public class MemoryLeakTests(SharedWebAppFixture fixture)
             }
         }
         shown.Should().BeGreaterThan(0, "the world must show something, or the test proves nothing");
+
+        // By meaning, every fact the filters keep is a candidate, so the answer is all of those the user may see and no other.
+        IEmbeddingProvider embeddings = Substitute.For<IEmbeddingProvider>();
+        embeddings.EmbedAsync("", default, default).ReturnsForAnyArgs(new float[] { 1, 0 });
+        embeddings.EmbedBatchAsync([], default, default).ReturnsForAnyArgs(c =>
+            [.. c.Arg<IEnumerable<string>>().Select(t => new float[] { t.Length, 1 })]);
+        IOptionsMonitor<EmbeddingSettings> settings = Substitute.For<IOptionsMonitor<EmbeddingSettings>>();
+        settings.CurrentValue.Returns(new EmbeddingSettings());
+        var byMeaning = new MemoryService(store, access, new FakeIndex(nodes), Substitute.For<IAuditLogger>(), NullLogger<MemoryService>.Instance,
+            new MemoryEmbedder(() => embeddings, settings, NullLogger<MemoryEmbedder>.Instance));
+        foreach (Guid user in users)
+        {
+            foreach (MemoryQuery query in queries)
+            {
+                IReadOnlyList<MemoryFact> all = await store.QueryAsync(query with { Text = null }, 0, 1000);
+                Guid[] allowed = [.. all.Where(f => Allowed(f, user)).Select(f => f.Id)];
+
+                MemoryRecall recall = await byMeaning.RecallAsync(
+                    query with { Text = "beta database TCK-3", Mode = MemoryRecallMode.Meaning }, new MemoryCaller(user, null, null));
+
+                recall.MeaningUnavailable.Should().BeFalse();
+                recall.Uncompared.Should().Be(0);
+                recall.Facts.Select(f => f.Fact.Id).Should().OnlyHaveUniqueItems().And.BeSubsetOf(allowed)
+                    .And.HaveCount(Math.Min(allowed.Length, query.Limit), $"user {user} and query {query} by meaning");
+            }
+        }
 
         access.Fail = true;
         (await service.RecallAsync(queries[3], new MemoryCaller(users[0], null, null))).Should().Be(MemoryRecall.DeniedResult);

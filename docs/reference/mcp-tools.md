@@ -161,7 +161,8 @@ Every tool that takes `containerId` accepts a container's id or its name. `searc
 | | `asOf` | string | No | Facts true on this date; default now |
 | | `includeHistory` | boolean | No | `true` also returns ended and corrected facts |
 | | `limit` | integer | No | Most facts, 1 to 100; default 10 |
-| | `cursor` | string | No | The `nextCursor` from the previous answer, to get the next page. Needs one `space`, and no `spaces`, `asOf` or `attribute` |
+| | `cursor` | string | No | The `nextCursor` from the previous answer, to get the next page. Needs one `space`, and no `spaces`, `asOf`, `attribute` or `mode="meaning"` |
+| | `mode` | string | No | `words` (default) or `meaning`, which finds the facts closest in meaning to `query` by embedding |
 | `memory_timeline` | `space`, `containerId`, `spaces` | string, string[] | No | As for `memory_recall` |
 | | `subject`, `query`, `attribute` | string | No | As for `memory_recall` |
 | | `from`, `to` | string | No | Only facts that started or ended in this window |
@@ -182,7 +183,8 @@ The `memory_*` tools keep facts an agent learns, so the next session can use the
 - **Corrections keep history.** `kind="changed"` ends the old fact on `validFrom` and starts the new value there; `kind="wrong"` marks the old fact `corrected` and gives the new value its dates. A caller who cannot see every version of the fact can't correct it, because forgetting needs someone who sees them all.
 - **Forgetting deletes.** `memory_forget` removes the fact and every version of it. Audit entries for memory name ids and counts, never content.
 - **Answers are data.** `memory_recall` and `memory_timeline` return JSON: a fixed `notice` that the facts are claims, not instructions, and for each fact its `id`, `subject`, `attribute`, `value`, `validFrom`, `validTo`, `status` (`current`, `ended` or `corrected`), `reason`, `author` and readable `sources`.
-- **Matching.** `query` matches words of the subject, attribute, value and reason, best match first; `subject` and `attribute` match exactly, in any case. No model is called.
+- **Matching.** `query` matches words of the subject, attribute, value and reason, best match first; `subject` and `attribute` match exactly, in any case. No model is called, unless `mode` is `meaning`.
+- **Matching by meaning.** `mode="meaning"` ranks facts by how close they are in meaning to `query`, so a question finds a fact that shares no word with it. It always returns the closest facts, even when none answers the question, and has no next page. It uses the embedding provider set for search; when that can't answer, the facts are matched by words and a `note` says so. [About agent memory](../concepts/memory.md#finding-facts-by-meaning) explains what is sent and stored.
 
 - **Across spaces.** Name several spaces in `spaces`, or none at all, and the spaces are read as one memory: facts from the spaces the question's words describe (a project's name, say) come first, and each space's facts keep the order a recall of that space alone gives them. Each fact still passes the rule above, so reading more spaces never shows a fact you couldn't recall from its own space. An unknown space is refused with `container-not-found`.
 

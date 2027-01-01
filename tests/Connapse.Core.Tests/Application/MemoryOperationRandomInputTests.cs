@@ -444,6 +444,42 @@ public class MemoryOperationRandomInputTests
             await world.Memory.DidNotReceiveWithAnyArgs().ListAsync(default, default!, default, default, default, default!, default);
         }, iter: 500);
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RecallAsync_ByMeaningInOneSpace_ReadsItWhole_AndPagesByWordsWhenTheModelIsDown(bool down)
+    {
+        Guid id = Guid.NewGuid();
+        Container space = new(id.ToString(), "work", null, DateTime.UnixEpoch, DateTime.UnixEpoch) { Kind = ContainerKind.Memory };
+        var world = new World(reader: true, writer: false, space, exists: true);
+        world.Memory.RecallAsync(Arg.Any<MemoryQuery>(), Arg.Any<MemoryCaller>(), Arg.Any<CancellationToken>())
+            .Returns(new MemoryRecall([new RecalledFact(Stored(id), [])], MeaningUnavailable: down, Uncompared: down ? 0 : 7));
+        world.Memory.ListAsync(id, Arg.Any<MemoryFactFilter>(), Arg.Any<MemoryFactSort>(), Arg.Any<MemoryFactKey?>(), Arg.Any<int>(),
+                Arg.Any<MemoryCaller>(), Arg.Any<CancellationToken>())
+            .Returns(new MemoryFactPage([new RecalledFact(Stored(id), []), new RecalledFact(Stored(id), [])], null));
+        RecallMemory recall = new(world.Containers, world.Memory, world.Authorizer);
+        MemoryRecallRequest request = new("work", "which store?", Mode: MemoryRecallMode.Meaning);
+
+        var recalled = await recall.RecallAsync(AnyCallerOf(), request);
+
+        recalled.Result!.Facts.Should().HaveCount(down ? 2 : 1);
+        recalled.Result.MeaningNote.Should().Contain(down ? "not available" : "7 of the facts");
+        await world.Memory.Received(1).RecallAsync(new MemoryQuery(id, "which store?", Mode: MemoryRecallMode.Meaning), Arg.Any<MemoryCaller>(), Arg.Any<CancellationToken>());
+
+        // No next page by meaning, and no mode but the two.
+        (await recall.RecallAsync(AnyCallerOf(), request with { Cursor = "x" })).Field.Should().Be("cursor");
+        (await recall.RecallAsync(AnyCallerOf(), request with { Mode = (MemoryRecallMode)9 })).Field.Should().Be("mode");
+    }
+
+    [Fact]
+    public void Mode_AnyCaseOrBlank_IsReadTheSameAndOthersAreRefused()
+    {
+        MemoryInput.Mode(null).Should().Be(MemoryRecallMode.Words);
+        MemoryInput.Mode(" Words ").Should().Be(MemoryRecallMode.Words);
+        MemoryInput.Mode("MEANING").Should().Be(MemoryRecallMode.Meaning);
+        MemoryInput.Mode("semantic").Should().BeNull();
+    }
+
     private static OperationContext AnyCallerOf() => new(new ClaimsPrincipal(new ClaimsIdentity("test")), OperationSurface.Rest);
 
     [Fact]

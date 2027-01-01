@@ -55,6 +55,17 @@ public class MemoryFactRestParityTests(SharedWebAppFixture fixture)
             }), "remembered");
 
             await RecallsSameAsync(rest, mcp, space, subject, "PostgreSQL 15", "Redis 7");
+            // By meaning, both surfaces give the same facts in the same order, and both refuse a mode they don't know.
+            (await RestRecallAsync(rest, $"space={space}&q=which+store+holds+the+records&mode=meaning")).Select(f => f.Id).Should()
+                .HaveCount(2).And.Equal((await McpRecallAsync(mcp, new()
+                {
+                    ["space"] = space,
+                    ["query"] = "which store holds the records",
+                    ["mode"] = "meaning",
+                })).Select(f => f.Id));
+            await RefusedAsync(await rest.GetAsync($"/api/memory/facts?space={space}&q=x&mode=fuzzy"), "mode");
+            (await CallAsync(mcp, "memory_recall", new() { ["space"] = space, ["query"] = "x", ["mode"] = "fuzzy" })).Should().Contain("mode must be");
+
             (await RestRecallAsync(rest, $"subject={subject}&asOf=2026-02-01")).Should().BeEmpty();
             (await McpRecallAsync(mcp, new() { ["subject"] = subject, ["asOf"] = "2026-02-01" })).Should().BeEmpty();
 

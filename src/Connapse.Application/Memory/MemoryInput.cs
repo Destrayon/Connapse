@@ -43,6 +43,14 @@ public static class MemoryInput
         return parsed;
     }
 
+    /// <summary>A recall's mode: "words" (also the default when blank) or "meaning", in any case; null otherwise.</summary>
+    public static MemoryRecallMode? Mode(string? mode) => mode?.Trim().ToLowerInvariant() switch
+    {
+        null or "" or "words" => MemoryRecallMode.Words,
+        "meaning" => MemoryRecallMode.Meaning,
+        _ => null,
+    };
+
     /// <summary>A correction's kind: "changed" (also the default when blank) or "wrong", in any case; null otherwise.</summary>
     public static MemoryCorrection? Correction(string? kind) => kind?.Trim().ToLowerInvariant() switch
     {

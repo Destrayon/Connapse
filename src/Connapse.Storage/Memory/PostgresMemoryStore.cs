@@ -201,6 +201,12 @@ public sealed partial class PostgresMemoryStore(IDbContextFactory<KnowledgeDbCon
     private async Task<IReadOnlyList<MemoryFact>> QueryAsync(MemoryQuery query, MemoryViewer? viewer, int skip, int take, CancellationToken ct)
     {
         await using KnowledgeDbContext context = await contextFactory.CreateDbContextAsync(ct);
+        return [.. (await RankedAsync(context, query, Matching(context, query, viewer), skip, take, ct)).Select(ToFact)];
+    }
+
+    /// <summary>The facts <paramref name="query"/>'s filters keep, whatever its text, of those <paramref name="viewer"/> can see (all when null).</summary>
+    private IQueryable<MemoryFactEntity> Matching(KnowledgeDbContext context, MemoryQuery query, MemoryViewer? viewer)
+    {
         Guid[] containers = [.. query.Containers.Distinct()];
         IQueryable<MemoryFactEntity> rows = containers.Length == 1
             ? context.MemoryFacts.AsNoTracking().Where(f => f.ContainerId == containers[0])
@@ -219,7 +225,6 @@ public sealed partial class PostgresMemoryStore(IDbContextFactory<KnowledgeDbCon
             rows = rows.Where(f => EF.Functions.ILike(f.Attribute, attribute, "\\"));
         }
 
-        bool history = query.History || query.ChainId is not null;
         if (query.ChainId is { } chainId)
             rows = rows.Where(f => f.ChainId == chainId);
 
@@ -230,14 +235,23 @@ public sealed partial class PostgresMemoryStore(IDbContextFactory<KnowledgeDbCon
             // Corrected facts included: a window's history shows what was believed and replaced too.
             rows = rows.Where(f => (f.ValidFrom >= from && f.ValidFrom <= to) || (f.ValidTo >= from && f.ValidTo <= to));
         }
-        else if (!history)
+        else if (!AllVersions(query))
         {
             DateTimeOffset at = query.AsOf ?? clock.GetUtcNow();
             rows = rows.Where(f => f.SupersededAt == null
                 && (f.ValidFrom == null || f.ValidFrom <= at)
                 && (f.ValidTo == null || f.ValidTo > at));
         }
+        return rows;
+    }
 
+    private static bool AllVersions(MemoryQuery query) => query.History || query.ChainId is not null;
+
+    /// <summary>One page of <paramref name="rows"/>, with their sources, in the order the words of <paramref name="query"/>'s text give.</summary>
+    private static async Task<List<MemoryFactEntity>> RankedAsync(
+        KnowledgeDbContext context, MemoryQuery query, IQueryable<MemoryFactEntity> rows, int skip, int take, CancellationToken ct)
+    {
+        Guid[] containers = [.. query.Containers.Distinct()];
         IReadOnlyList<string> words = QueryWords(query.Text);
         if (containers.Length > 1 && words.Count > 0)
             return await RankedAcrossAsync(context, rows, containers, words, skip, take, ct);
@@ -249,7 +263,7 @@ public sealed partial class PostgresMemoryStore(IDbContextFactory<KnowledgeDbCon
             // One chain is read newest first, so a capped read drops its oldest versions, never its latest correction.
             // So is a read across several containers: a capped history of many spaces keeps each one's latest changes.
             ordered = query.ChainId is not null || containers.Length > 1 ? rows.OrderByDescending(f => f.RecordedAt).ThenBy(f => f.Id)
-                : query.ChangedFrom is not null || query.ChangedTo is not null || history
+                : query.ChangedFrom is not null || query.ChangedTo is not null || AllVersions(query)
                 ? rows.OrderBy(f => f.ValidFrom).ThenBy(f => f.RecordedAt).ThenBy(f => f.Id)
                 : rows.OrderByDescending(f => f.RecordedAt).ThenBy(f => f.Id);
         }
@@ -263,8 +277,7 @@ public sealed partial class PostgresMemoryStore(IDbContextFactory<KnowledgeDbCon
                 .ThenBy(f => f.Id);
         }
 
-        List<MemoryFactEntity> page = await ordered.Skip(skip).Take(take).Include(f => f.Sources).ToListAsync(ct);
-        return [.. page.Select(ToFact)];
+        return await ordered.Skip(skip).Take(take).Include(f => f.Sources).ToListAsync(ct);
     }
 
     public async Task<IReadOnlyDictionary<string, string>> DocumentTitlesAsync(IReadOnlyCollection<string> documentIds, CancellationToken ct = default)
@@ -345,7 +358,7 @@ public sealed partial class PostgresMemoryStore(IDbContextFactory<KnowledgeDbCon
     /// container is about instead, so containers sharing more of the question's words come first, then the ranks merge.
     /// One statement ranks every container, each with its own words, so the page is read from one snapshot.
     /// </summary>
-    private static async Task<IReadOnlyList<MemoryFact>> RankedAcrossAsync(KnowledgeDbContext context,
+    private static async Task<List<MemoryFactEntity>> RankedAcrossAsync(KnowledgeDbContext context,
         IQueryable<MemoryFactEntity> rows, Guid[] containers, IReadOnlyList<string> words, int skip, int take, CancellationToken ct)
     {
         string[] all = [.. words];
@@ -395,7 +408,7 @@ public sealed partial class PostgresMemoryStore(IDbContextFactory<KnowledgeDbCon
             f);
 
         // A container's about-count is the same for all its facts, so its facts keep the order its own recall gives them.
-        List<MemoryFactEntity> page = await rows.Select(plan)
+        return await rows.Select(plan)
             .Where(r => r.Fact.SearchVector.Matches(EF.Functions.ToTsQuery("english", r.Terms)))
             .OrderByDescending(r => r.About)
             .ThenByDescending(r => r.Fact.SearchVector.Rank(EF.Functions.ToTsQuery("english", r.Terms)))
@@ -407,7 +420,6 @@ public sealed partial class PostgresMemoryStore(IDbContextFactory<KnowledgeDbCon
             .Select(r => r.Fact)
             .Include(r => r.Sources)
             .ToListAsync(ct);
-        return [.. page.Select(ToFact)];
     }
 
     /// <summary>A value read through a property, so EF sends it as a parameter rather than writing it into the SQL.</summary>

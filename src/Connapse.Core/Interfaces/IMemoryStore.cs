@@ -47,6 +47,25 @@ public interface IMemoryStore
     Task<IReadOnlyList<MemoryFact>> VisibleAsync(MemoryQuery query, MemoryViewer viewer, int take, CancellationToken ct = default);
 
     /// <summary>
+    /// Up to <paramref name="take"/> facts matching <paramref name="query"/>'s filters that <paramref name="viewer"/> can
+    /// see and that have no vector made by <paramref name="model"/>, newest first.
+    /// </summary>
+    Task<IReadOnlyList<MemoryFactText>> WithoutVectorAsync(MemoryQuery query, MemoryViewer viewer, string model, int take, CancellationToken ct = default);
+
+    /// <summary>
+    /// Stores one vector per fact, replacing any the fact had. A fact forgotten meanwhile is skipped, and forgetting a
+    /// fact deletes its vector.
+    /// </summary>
+    Task SaveVectorsAsync(string model, IReadOnlyList<(Guid FactId, float[] Embedding)> vectors, CancellationToken ct = default);
+
+    /// <summary>
+    /// The <paramref name="take"/> facts matching <paramref name="query"/>'s filters that <paramref name="viewer"/> can
+    /// see and that come closest to <paramref name="embedding"/>, closest first, compared only with vectors made by
+    /// <paramref name="model"/>. A subject's best fact lifts its others, and words in common lift a fact a little.
+    /// </summary>
+    Task<MemoryClosest> ClosestAsync(MemoryQuery query, MemoryViewer viewer, string model, float[] embedding, int take, CancellationToken ct = default);
+
+    /// <summary>
     /// The next <paramref name="take"/> facts of the container that <paramref name="viewer"/> can see, after
     /// <paramref name="after"/> in <paramref name="sort"/>'s order. A best-match list stops at the best
     /// <see cref="MaxSearchResults"/>.

@@ -905,6 +905,27 @@ namespace Connapse.Storage.Migrations
                     b.ToTable("memory_fact_sources", (string)null);
                 });
 
+            modelBuilder.Entity("Connapse.Storage.Data.Entities.MemoryFactVectorEntity", b =>
+                {
+                    b.Property<Guid>("FactId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("fact_id");
+
+                    b.Property<Vector>("Embedding")
+                        .IsRequired()
+                        .HasColumnType("vector")
+                        .HasColumnName("embedding");
+
+                    b.Property<string>("ModelId")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("model_id");
+
+                    b.HasKey("FactId");
+
+                    b.ToTable("memory_fact_vectors", (string)null);
+                });
+
             modelBuilder.Entity("Connapse.Storage.Data.Entities.MemorySpaceStarEntity", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1267,6 +1288,15 @@ namespace Connapse.Storage.Migrations
                     b.HasOne("Connapse.Storage.Data.Entities.MemoryFactEntity", null)
                         .WithMany("Sources")
                         .HasForeignKey("FactId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Connapse.Storage.Data.Entities.MemoryFactVectorEntity", b =>
+                {
+                    b.HasOne("Connapse.Storage.Data.Entities.MemoryFactEntity", null)
+                        .WithOne()
+                        .HasForeignKey("Connapse.Storage.Data.Entities.MemoryFactVectorEntity", "FactId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });

@@ -388,7 +388,8 @@ public sealed class RecallMemory(
             query with { ContainerId = ids[0], ContainerIds = ids.Length > 1 ? ids : null }, caller, ct);
         return recall.Denied
             ? Unchecked()
-            : Attempt<SpacedRecall, MemoryStatus>.Succeed(new SpacedRecall(recall.Facts, labels, skipped));
+            : Attempt<SpacedRecall, MemoryStatus>.Succeed(new SpacedRecall(recall.Facts, labels, skipped,
+                MeaningUnavailable: recall.MeaningUnavailable, Uncompared: recall.Uncompared));
     }
 
     /// <summary>
@@ -431,14 +432,18 @@ public sealed class RecallMemory(
     /// <summary>
     /// A recall as the API and the memory_recall tool both take it. One named space without a point in time or an
     /// attribute is read a page at a time (by relevance when there is text, newest recorded first otherwise); any
-    /// other read goes through <see cref="AcrossAsync"/>, and a cursor on it is refused, since it has no next page.
+    /// other read goes through <see cref="AcrossAsync"/>, and a cursor on it is refused, since it has no next page. So
+    /// does a read by meaning; when the text can't be embedded, it is answered as the same recall by words would be.
     /// </summary>
     public async Task<Attempt<SpacedRecall, MemoryStatus>> RecallAsync(
         OperationContext context, MemoryRecallRequest request, CancellationToken ct = default)
     {
         IReadOnlyList<string> named = request.Named();
+        if (!Enum.IsDefined(request.Mode))
+            return MemoryRules.Fail<SpacedRecall>(MemoryStatus.Invalid, "mode must be \"words\" or \"meaning\".", "mode");
+        bool byMeaning = request.Mode == MemoryRecallMode.Meaning && !string.IsNullOrWhiteSpace(request.Text);
         Attempt<SpacedRecall, MemoryStatus> read;
-        if (named.Count == 1 && request.AsOf is null && string.IsNullOrWhiteSpace(request.Attribute))
+        if (!byMeaning && named.Count == 1 && request.AsOf is null && string.IsNullOrWhiteSpace(request.Attribute))
         {
             MemoryFactFilter filter = new(Text: request.Text, Subject: request.Subject,
                 Status: request.History ? MemoryFactStatus.All : MemoryFactStatus.Current);
@@ -449,12 +454,21 @@ public sealed class RecallMemory(
         else if (!string.IsNullOrWhiteSpace(request.Cursor))
         {
             return MemoryRules.Fail<SpacedRecall>(MemoryStatus.Invalid,
-                "cursor works only when you name a `space` and leave out `asOf` and `attribute`.", "cursor");
+                byMeaning ? "a recall by meaning has no next page; ask for more facts with `limit`."
+                    : "cursor works only when you name a `space` and leave out `asOf` and `attribute`.", "cursor");
         }
         else
         {
             read = await AcrossAsync(context, named,
-                new MemoryQuery(Guid.Empty, request.Text, request.Subject, request.Attribute, request.AsOf, request.History, Limit: request.Limit), ct);
+                new MemoryQuery(Guid.Empty, request.Text, request.Subject, request.Attribute, request.AsOf, request.History, Limit: request.Limit,
+                    Mode: request.Mode), ct);
+            if (read.Succeeded && read.Result is { MeaningUnavailable: true })
+            {
+                Attempt<SpacedRecall, MemoryStatus> byWords = await RecallAsync(context, request with { Mode = MemoryRecallMode.Words }, ct);
+                return byWords.Succeeded
+                    ? Attempt<SpacedRecall, MemoryStatus>.Succeed(byWords.Result! with { NextCursor = null, MeaningUnavailable = true })
+                    : byWords;
+            }
         }
 
         if (read.Succeeded && read.Result is { Facts.Count: > 0, Spaces.Count: 1 } found && !request.History
@@ -692,6 +706,7 @@ public sealed class RecallMemory(
 /// facts matching <paramref name="Text"/>, <paramref name="Subject"/> and <paramref name="Attribute"/>, true at
 /// <paramref name="AsOf"/> (now when null), ended and corrected ones too with <paramref name="History"/>; at most
 /// <paramref name="Limit"/>; and the <paramref name="Cursor"/> a previous page of one space returned.
+/// <paramref name="Mode"/> says whether the text finds facts by its words or by its meaning.
 /// </summary>
 public sealed record MemoryRecallRequest(
     string? Space = null,
@@ -702,7 +717,8 @@ public sealed record MemoryRecallRequest(
     bool History = false,
     int Limit = 10,
     string? Cursor = null,
-    IReadOnlyList<string>? Spaces = null)
+    IReadOnlyList<string>? Spaces = null,
+    MemoryRecallMode Mode = MemoryRecallMode.Words)
 {
     /// <summary><see cref="Space"/> followed by <see cref="Spaces"/>, blanks left out.</summary>
     public IReadOnlyList<string> Named() =>
@@ -738,10 +754,20 @@ public sealed record MemoryTimelineRequest(
 /// subjects closest to a search of one space that found nothing, and is null otherwise. <paramref name="SubjectTotals"/>
 /// holds, for the first page of a search of one space, how many current facts the caller can see under each subject
 /// shown (keyed by the subject in lower case), so an answer can say when a subject is shown whole; it is null otherwise.
+/// <paramref name="MeaningUnavailable"/> and <paramref name="Uncompared"/> are as in <see cref="MemoryRecall"/>.
 /// </summary>
 public sealed record SpacedRecall(
     IReadOnlyList<RecalledFact> Facts, IReadOnlyDictionary<Guid, Container> Spaces, int SkippedSpaces, string? NextCursor = null,
-    IReadOnlyList<string>? Nearest = null, IReadOnlyDictionary<string, long>? SubjectTotals = null);
+    IReadOnlyList<string>? Nearest = null, IReadOnlyDictionary<string, long>? SubjectTotals = null,
+    bool MeaningUnavailable = false, int Uncompared = 0)
+{
+    /// <summary>What a reader of a recall by meaning should know about it, or null when every fact was compared.</summary>
+    public string? MeaningNote => MeaningUnavailable
+        ? "Search by meaning is not available now, so these facts were matched by words."
+        : Uncompared > 0
+            ? $"{Uncompared} of the facts you can see are not compared by meaning yet and were matched by words. Repeat the search to compare more of them."
+            : null;
+}
 
 /// <summary>Every memory operation in one place, for the container page's Memory tab.</summary>
 public sealed class MemoryOperations(
