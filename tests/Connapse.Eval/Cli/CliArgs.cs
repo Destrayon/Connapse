@@ -67,7 +67,7 @@ public sealed class CliArgs
             ["tool-routing"] = ["split", "out", "model", "effort", "repetitions", "limit-tasks", "workers", "agent-dir", "tool-list", "tool-search"],
             ["tool-arms"] = ["full", "compact"],
             ["memory-learned"] = ["config", "split", "out", "model", "effort", "repetitions", "limit-tasks", "workers", "agent-dir"],
-            ["memory-agent"] = ["config", "split", "out", "model", "effort", "repetitions", "limit-tasks", "workers", "agent-dir", "arm", "search", "dataset", "kinds", "min-free-mb"],
+            ["memory-agent"] = ["config", "split", "out", "model", "effort", "repetitions", "limit-tasks", "workers", "agent-dir", "arm", "search", "dataset", "kinds", "min-free-mb", "recall-mode"],
             ["code"] = ["config", "split", "out"],
             ["datasets"] = ["suite", "datasets"],
             ["vector-index"] = ["suite", "datasets", "limit-queries", "scale", "strategy", "insert-bench"],

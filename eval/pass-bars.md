@@ -37,6 +37,7 @@ before any of these features or their results existed. A change merges only when
 | **Memory on the table layer** (CON-E6 ticket 12; see below) | — | `memory-v1` Recall@5 no Holm-significant drop; memory permission and time tests pass unchanged with the restricted login | Memory p95 within the agent-memory row |
 | **Meaningful search scores** (CON-278; see below) | Unrelated questions no longer score near 1; scores track relevance better; a no-match signal that works | Rankings identical to the baseline on `v1` | Search p95 +10% at most; a search after the embedding model's idle unload measured and fixed or explained |
 | **Finding and saving memories** (suite `memory-agent-v1`, CON-313; see below) | Reworded, indirect and partial-word find tasks at least 0.85 and at least +0.15 over today's memory search | Exact, absent and save tasks non-inferior within 0.10; save tasks at least 0.90; the leak suite | Recall p95 under 300 ms; tool calls per task at most 1 more than today's |
+| **Recall by meaning** (suite `memory-meaning-v1`, CON-372; see below) | Optional mode, question as typed: hard questions' hit@10 at least 0.85 and at least +0.15 over the default recall | Exact questions; `memory-agent` and the three spent sealed sets; the default recall unchanged; the leak suite | Recall p95 with the query embedding cached under 300 ms |
 | **Server-side tool search** (compact tool list, CON-346; see below) | Compact `tools/list` plus server instructions at most 30% of the full list's tokens; median input tokens per routing task at most 80% of the full list's, tool search off | `memory-search` test score and routing task success non-inferior within 0.05, in both tool-search modes; the 4.1 integration tests | Reported: `find_tools` calls, argument errors, tool calls and wall time per task |
 
 ## Meaningful search scores (CON-278)
@@ -330,6 +331,36 @@ stays as written. See `docs/research/memory-findability-plan-2026-11-10.md`.
 
 All must hold. If stage 1 fails, stage 2 (embeddings) is built and judged the same way on a second sealed set. The grep
 arm is built and committed with the sealed set, before any stage-1 code.
+
+## Recall by meaning (CON-372)
+
+Written on 2027-01-01, before any code for the mode existed and before anything had been scored on its question set. It
+judges an **optional** `meaning` mode of memory recall, asked for in discussion #1202. Agents reword a question and search
+again, so they already find most facts (see CON-313 and CON-322 above). The mode is for callers that send the question
+once, as typed: a session hook, the REST API, the Memory page. So the retrieval arm judges it, not an agent.
+
+- **Dataset:** `memory-meaning-1`, 233 facts and 78 find questions about a new made-up company. 26 are **unlinked**: they
+  share no word stem with any fact about their subject. It is scored once. Tuning uses `memory-agent` only.
+- **Setup:** `memory-agent --arm retrieval`, once with the default recall and once with `--recall-mode meaning`, limit 10,
+  the same build, `nomic-embed-text` through Ollama, which is the default embedding model.
+- **Verdict.** The mode ships only when all hold (**hard** is reworded, indirect and unlinked, 58 questions):
+  1. **Gain:** hard hit@10 is at least 0.85 and at least +0.15 over the default recall, paired permutation p < 0.05.
+  2. **Order:** hard MRR@10 is higher than the default recall's, p < 0.05.
+  3. **Exact questions:** hit@10 is 1.00, and hit@1 is at most one question below the default recall's.
+  4. **No harm elsewhere:** on `memory-agent` and on each of `memory-agent-sealed-1`, `-2` and `-3`, hard hit@10 is not
+     below the default recall's.
+  5. **The default is untouched:** without the mode, every question of all five sets gets the same rank before and after
+     the change.
+  6. **Speed:** recall p95 is under 300 ms with the query's embedding cached, here and on a space of 5,000 facts.
+  7. **Leaks:** the permission-leak suite passes, with cases for the mode: a hidden fact is not returned, counted or
+     hinted at, and forgetting a fact deletes its vector.
+- **Agents are not made worse.** The tool gains a parameter, which every agent reads. On this set's find arm
+  (`claude-sonnet-5-5`, effort medium, 3 repetitions) the score is at most 0.05 below today's, with at most 0.1 more
+  tool calls and at most 5% more cost per run.
+- **Reported, not gated:** each kind; how often an absent question returns anything (the default recall already returns
+  something for nearly all of them); the time to embed a space the first time.
+
+A failed bar is not changed. The mode is then redesigned and judged on a new set, or dropped.
 
 ## Baselines
 

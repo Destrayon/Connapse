@@ -71,7 +71,7 @@ internal static class EvalEntryPoint
                     cli.PositiveInt("repetitions") ?? MemoryAgentEval.RegisteredRepetitions, cli.PositiveInt("limit-tasks"),
                     cli.PositiveInt("workers") ?? 1, cli.Option("out"), cli.Option("agent-dir"), cli.Option("arm") ?? "all",
                     cli.Option("search") ?? "memory", cli.Option("dataset") ?? MemoryAgentEval.DefaultDataset,
-                    cli.List("kinds"), cli.PositiveInt("min-free-mb")), cts.Token),
+                    cli.List("kinds"), cli.PositiveInt("min-free-mb"), cli.Option("recall-mode") ?? "default"), cts.Token),
                 "code" => await new CodeEval(paths, http, Console.Out).RunAsync(
                     cli.Option("config") ?? "code", cli.Option("split") ?? "heldout", cli.Option("out"), cts.Token),
                 _ => Commands.Usage(),
@@ -294,7 +294,7 @@ internal static class Commands
               tool-routing --tool-list full|compact [--tool-search on|off] [--split test|dev] [--model claude-sonnet-5-5] [--effort medium] [--repetitions 3] [--limit-tasks N] [--workers 1] [--agent-dir <dir>] [--out <file>]   (tool-routing-v1: does the agent reach the one tool a task needs; runs `claude -p` on your Claude subscription)
               tool-arms --full <report.json> --compact <report.json>   (pairs two memory-search or tool-routing reports by task: the CON-346 non-inferiority and token bars)
               memory-learned [same options as memory-search; --limit-tasks counts families]   (memory-learned-v1: an agent answering the session-2 questions with search alone, after the late documents)
-              memory-agent [--config keyword] [--arm all|retrieval|find|save] [--search memory|grep|ripgrep] [--dataset memory-agent|memory-agent-sealed-1|memory-agent-sealed-2|memory-agent-sealed-3] [--split test|dev] [--model claude-sonnet-5-5] [--effort medium] [--repetitions 3] [--limit-tasks N] [--kinds exact,reworded] [--min-free-mb N] [--workers 1] [--agent-dir <dir>] [--out <file>]   (memory-agent-v1: an agent finding and saving facts in its memory space; --min-free-mb stops the run when free memory drops under N MB; --arm retrieval needs no agent, the others run `claude -p` on your Claude subscription)
+              memory-agent [--config keyword] [--arm all|retrieval|find|save] [--search memory|grep|ripgrep] [--dataset memory-agent|memory-agent-sealed-1|memory-agent-sealed-2|memory-agent-sealed-3|memory-meaning-1] [--recall-mode default|meaning] [--split test|dev] [--model claude-sonnet-5-5] [--effort medium] [--repetitions 3] [--limit-tasks N] [--kinds exact,reworded] [--min-free-mb N] [--workers 1] [--agent-dir <dir>] [--out <file>]   (memory-agent-v1: an agent finding and saving facts in its memory space; --min-free-mb stops the run when free memory drops under N MB; --arm retrieval needs no agent, the others run `claude -p` on your Claude subscription)
               tables-rag [--config hybrid] [--split test|tune] [--model claude-sonnet-5-5] [--effort medium] [--ids a,b] [--tables a,b] [--limit-tasks N] [--skip-mixed] [--workers 1] [--agent-dir <dir>] [--stall-minutes 30] [--out <file>]   (tables-v1 rag setup: an agent answering table questions over CSVs as documents; runs `claude -p` on your Claude subscription)
               code     [--config code] [--split heldout|tuning] [--out <file>]   (code-v1: code tools against grep)
             """;

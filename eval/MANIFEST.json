@@ -71,6 +71,9 @@
     "memory-agent-sealed-v3": [
       "memory-agent-sealed-3"
     ],
+    "memory-meaning-v1": [
+      "memory-meaning-1"
+    ],
     "links-v2": [
       "links-connapse-github-2"
     ],
@@ -1192,6 +1195,26 @@
           "name": "tasks.jsonl.gz",
           "url": "repo:memory-agent-sealed-3/tasks.jsonl.gz",
           "sha256": "1847d7f8755fac3429516bb00f7d5462eb019ed8f9469ca701492ba10d09d4e1"
+        }
+      ]
+    },
+    "memory-meaning-1": {
+      "adapter": "memory-agent",
+      "version": "con-372",
+      "tags": [
+        "shape:memory",
+        "sealed"
+      ],
+      "files": [
+        {
+          "name": "facts.jsonl.gz",
+          "url": "repo:memory-meaning-1/facts.jsonl.gz",
+          "sha256": "83cfdb4131b403d06dfcb7e3ec6d0747859583081ef8bd929b0a66580fa0cacc"
+        },
+        {
+          "name": "tasks.jsonl.gz",
+          "url": "repo:memory-meaning-1/tasks.jsonl.gz",
+          "sha256": "61a0a6710804040c2e82e052ae23497aab0f2c556af624973e178b6bb74d34f5"
         }
       ]
     },
