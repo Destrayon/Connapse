@@ -81,12 +81,26 @@ public sealed record NewMemoryFact(
 public enum MemoryCorrection { Changed = 0, Wrong = 1 }
 
 /// <summary>
+/// How a recall's text finds facts. <see cref="Words"/>: facts sharing words with it. <see cref="Meaning"/>: the facts
+/// closest to it in meaning, by embedding, whatever words they use; it always has a closest fact, so a result does not
+/// show that the answer is stored.
+/// </summary>
+public enum MemoryRecallMode { Words = 0, Meaning = 1 }
+
+/// <summary>A fact's text, for embedding it.</summary>
+public sealed record MemoryFactText(Guid Id, string Subject, string Attribute, string Value);
+
+/// <summary>The facts closest in meaning, closest first, and how many the reader can see that have no vector to compare yet.</summary>
+public sealed record MemoryClosest(IReadOnlyList<MemoryFact> Facts, int Uncompared);
+
+/// <summary>
 /// Which facts to read. With <paramref name="AsOf"/> null and <paramref name="History"/> false, the facts true now;
 /// with <paramref name="AsOf"/>, the facts true then. <paramref name="History"/> also returns ended and superseded
 /// facts. <paramref name="ChangedFrom"/>/<paramref name="ChangedTo"/> keep facts that started or ended in that window.
 /// <paramref name="ChainId"/> keeps one fact's versions, every one of them (a fact's history).
 /// <paramref name="ContainerIds"/>, when it names any, reads those containers as one memory instead of
 /// <paramref name="ContainerId"/>: each container's facts keep the order a recall of that container alone gives them.
+/// <paramref name="Mode"/> says how <paramref name="Text"/> finds facts, and does nothing without text.
 /// </summary>
 public sealed record MemoryQuery(
     Guid ContainerId,
@@ -99,10 +113,14 @@ public sealed record MemoryQuery(
     DateTimeOffset? ChangedTo = null,
     int Limit = 10,
     Guid? ChainId = null,
-    IReadOnlyList<Guid>? ContainerIds = null)
+    IReadOnlyList<Guid>? ContainerIds = null,
+    MemoryRecallMode Mode = MemoryRecallMode.Words)
 {
     /// <summary>The containers read: <see cref="ContainerIds"/> when it names any, else <see cref="ContainerId"/>.</summary>
     public IReadOnlyList<Guid> Containers => ContainerIds is { Count: > 0 } ids ? ids : [ContainerId];
+
+    /// <summary>Whether this read ranks by meaning: asked for, and with text to compare.</summary>
+    public bool ByMeaning => Mode == MemoryRecallMode.Meaning && !string.IsNullOrWhiteSpace(Text);
 }
 
 /// <summary>
@@ -111,8 +129,12 @@ public sealed record MemoryQuery(
 /// </summary>
 public sealed record RecalledFact(MemoryFact Fact, IReadOnlyList<ShownMemorySource> Sources);
 
-/// <summary>What a read found. <paramref name="Denied"/> is true when access could not be checked, and then nothing else is returned.</summary>
-public sealed record MemoryRecall(IReadOnlyList<RecalledFact> Facts, bool Denied = false)
+/// <summary>What a read found. <paramref name="Denied"/> is true when access could not be checked, and then nothing else is returned.
+/// For a read by meaning, <paramref name="MeaningUnavailable"/> is true when the text could not be embedded, so the
+/// facts were matched by words instead, and <paramref name="Uncompared"/> counts the facts the reader can see that were
+/// not compared by meaning yet.</summary>
+public sealed record MemoryRecall(
+    IReadOnlyList<RecalledFact> Facts, bool Denied = false, bool MeaningUnavailable = false, int Uncompared = 0)
 {
     public static MemoryRecall DeniedResult { get; } = new([], Denied: true);
 }

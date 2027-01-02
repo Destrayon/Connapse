@@ -8922,7 +8922,7 @@
         "tags": [
           "Memory"
         ],
-        "description": "Facts true now, or at asOf, in one space (by id or name) or in every space the caller can see. Reading one space without asOf or attribute pages: pass nextCursor back as cursor. Each fact is shown only when the caller can read every source it cites",
+        "description": "Facts true now, or at asOf, in one space (by id or name) or in every space the caller can see. Reading one space without asOf or attribute pages: pass nextCursor back as cursor. With mode=meaning, q finds the facts closest to it in meaning, by embedding, whatever their words; that read has no next page, always returns the closest facts even when none answers, and note says when facts were matched by words instead. Each fact is shown only when the caller can read every source it cites",
         "operationId": "memory.recall",
         "parameters": [
           {
@@ -8981,6 +8981,13 @@
           },
           {
             "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "mode",
             "in": "query",
             "schema": {
               "type": "string"
@@ -19803,6 +19810,12 @@
             "format": "int32"
           },
           "nextCursor": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "note": {
             "type": [
               "null",
               "string"

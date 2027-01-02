@@ -43,7 +43,7 @@ public sealed class MemoryAgentEval(RepoPaths paths, HttpClient http, TextWriter
     public static readonly string[] GrepWriteTools = ["memory_remember", "memory_correct"];
 
     /// <summary>Find tasks whose question shares no content word with the fact, or names only part of one.</summary>
-    public static readonly string[] HardKinds = ["reworded", "indirect", "partial"];
+    public static readonly string[] HardKinds = ["reworded", "indirect", "partial", "unlinked"];
 
     public const string RegisteredConfig = "keyword";
     public const string RegisteredModel = "claude-sonnet-5-5";
@@ -69,6 +69,8 @@ public sealed class MemoryAgentEval(RepoPaths paths, HttpClient http, TextWriter
             "What a project manager keeps about Tessaline Foods: projects, people, services and working rules", 76, 24),
         [SealedDataset3] = new("Kestrow Solar",
             "What a project manager keeps about Kestrow Solar: projects, people, services and working rules", 76, 24),
+        [MeaningDataset] = new("Marlowe Ferries",
+            "What a project manager keeps about Marlowe Ferries: projects, people, services and working rules", 78, 0),
     };
 
     public const string SealedDataset = "memory-agent-sealed-1";
@@ -79,9 +81,15 @@ public sealed class MemoryAgentEval(RepoPaths paths, HttpClient http, TextWriter
     /// <summary>The third hidden set, built for CON-322's second round after the first failed on sealed-2; judged once.</summary>
     public const string SealedDataset3 = "memory-agent-sealed-3";
 
+    /// <summary>The hidden set for recall's meaning mode (CON-372): find tasks only, a third of them sharing no word with any fact about their subject.</summary>
+    public const string MeaningDataset = "memory-meaning-1";
+
+    /// <summary>How the retrieval arm asks: as recall answers by default, or with the named <c>mode</c> (CON-372).</summary>
+    public static readonly string[] RecallModes = ["default", "meaning"];
+
     public sealed record Options(string Config, string Split, string Model, string Effort, int Repetitions, int? LimitTasks, int Workers,
         string? OutPath, string? AgentDir = null, string Arm = "all", string Search = "memory", string Dataset = DefaultDataset,
-        IReadOnlyList<string>? Kinds = null, int? MinFreeMb = null);
+        IReadOnlyList<string>? Kinds = null, int? MinFreeMb = null, string RecallMode = "default");
 
     public sealed record SeedHistory(string Value, string ValidFrom, string ChangedOn);
 
@@ -165,6 +173,8 @@ public sealed class MemoryAgentEval(RepoPaths paths, HttpClient http, TextWriter
             throw new ArgumentException($"--arm must be one of {string.Join(", ", Arms)}.");
         if (!Searches.Contains(options.Search))
             throw new ArgumentException($"--search must be one of {string.Join(", ", Searches)}.");
+        if (!RecallModes.Contains(options.RecallMode))
+            throw new ArgumentException($"--recall-mode must be one of {string.Join(", ", RecallModes)}.");
         if (!Profiles.TryGetValue(options.Dataset, out DatasetProfile? profile))
             throw new ArgumentException($"--dataset must be one of {string.Join(", ", Profiles.Keys)}.");
         bool grep = options.Search != "memory";
@@ -200,11 +210,12 @@ public sealed class MemoryAgentEval(RepoPaths paths, HttpClient http, TextWriter
             ["effort"] = options.Effort,
             ["repetitions"] = options.Repetitions,
             ["arm"] = options.Arm,
+            ["recallMode"] = options.RecallMode,
             ["facts"] = facts.Count,
         };
         // The retrieval arm measures memory_recall alone, which the grep arm does not have.
         if (options.Arm is "all" or "retrieval" && !grep)
-            report["retrieval"] = await RetrievalAsync(system.Services, reader, seeded, find, ct);
+            report["retrieval"] = await RetrievalAsync(system.Services, reader, seeded, find, ct, options.RecallMode);
 
         List<string> runLines = [];
         if (options.Arm != "retrieval")
@@ -481,7 +492,7 @@ public sealed class MemoryAgentEval(RepoPaths paths, HttpClient http, TextWriter
     /// call's latency.
     /// </summary>
     public static async Task<JsonObject> RetrievalAsync(IServiceProvider services, Guid user, Seeded seeded, IReadOnlyList<AgentTask> tasks,
-        CancellationToken ct)
+        CancellationToken ct, string mode = "default")
     {
         McpToolbox tools = new(services, McpToolbox.Reader(user, "memory-agent-retrieval"), ["memory_recall"]);
         List<(AgentTask Task, int Rank, int Returned)> rows = [];
@@ -495,6 +506,8 @@ public sealed class MemoryAgentEval(RepoPaths paths, HttpClient http, TextWriter
                 ["limit"] = JsonSerializer.SerializeToElement(10),
                 ["detailed"] = JsonSerializer.SerializeToElement(true),
             };
+            if (mode != "default")
+                input["mode"] = JsonSerializer.SerializeToElement(mode);
             Stopwatch clock = Stopwatch.StartNew();
             string output = await tools.CallAsync("memory_recall", input, ct);
             millis.Add(clock.Elapsed.TotalMilliseconds);

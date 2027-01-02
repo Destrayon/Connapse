@@ -149,6 +149,8 @@ def filler(services=SERVICES, owners=OWNERS, languages=LANGUAGES, days=DAYS, org
 #   reworded  the subject is named, but no word stem is shared with the attribute or value;
 #   indirect  neither the subject nor any stem of the attribute or value appears;
 #   partial   like indirect, except for an abbreviation or prefix of a fact word (listed in PARTIAL);
+#   unlinked  like indirect, and no other fact about the subject shares a stem with the question either, so no
+#             describing fact leads to it (CON-372);
 #   absent    a near miss: memory holds nothing that answers it.
 FIND = [
     ("find-e01", "exact", "test", "Who is the tech lead of Harrow?", ["f002"], "Ilse Varga"),
@@ -335,6 +337,10 @@ def check_find(task, facts, partial=PARTIAL, absent=ABSENT):
         elif kind == "reworded":
             assert overlap(q, subj), f"{tid}: a reworded question must name the subject"
             assert not overlap(q, attr_value), f"{tid}: shares {overlap(q, attr_value)} with the attribute or value"
+        elif kind == "unlinked":
+            about = [f for f in facts.values() if f[1].lower() == subject.lower()]
+            shared = overlap(q, set().union(*(stems(f"{f[1]} {f[2]} {f[3]}") for f in about)))
+            assert not shared, f"{tid}: shares {shared} with a fact about {subject}"
         elif kind in ("indirect", "partial"):
             # A partial question's abbreviation is its one allowed link to the fact.
             shared = overlap(q - ({stem(partial[tid][0])} if kind == "partial" else set()), subj | attr_value)

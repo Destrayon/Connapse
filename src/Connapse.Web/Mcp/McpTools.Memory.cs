@@ -311,14 +311,17 @@ public partial class McpTools
         [Description("Cursor from the previous page")] string? cursor = null,
         [Description("Several space IDs or names (up to 100)")] string[]? spaces = null,
         [Description("JSON with every field instead of lines")] bool detailed = false,
+        [Description("\"meaning\" finds the facts closest in meaning to a `query` written as a question, when its words may differ from the fact's; it always returns the closest, even if none answers. Default \"words\"")] string? mode = null,
         CancellationToken ct = default)
     {
         if (ParseDates(asOf, null) is not { } at)
             return "Error: asOf must be YYYY-MM-DD or ISO 8601.";
+        if (MemoryInput.Mode(mode) is not { } how)
+            return "Error: mode must be \"words\" or \"meaning\".";
 
         OperationContext context = Mcp(http);
         return await RecallAnswerAsync(recall, context, await recall.RecallAsync(context, new MemoryRecallRequest(null, query, subject,
-            attribute, at.From, includeHistory, limit, cursor, NamedSpaces(space, containerId, spaces)), ct), detailed, ct);
+            attribute, at.From, includeHistory, limit, cursor, NamedSpaces(space, containerId, spaces), how), ct), detailed, ct);
     }
 
     [McpServerTool(Name = "memory_timeline", ReadOnly = true, Idempotent = true),

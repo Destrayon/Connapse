@@ -50,6 +50,21 @@ Older agents name a memory container with `containerId` instead of `space`. That
 
 A recall across spaces reads the 100 most recently changed spaces that have facts; the answer says how many more it skipped, and the agent can name one to read it. To read a whole space, however large, the agent names it: then answers return a `nextCursor` when there are more facts than the `limit`, and the agent passes it back as `cursor` for the next page. A recall pages this way unless it asks about a past date (`asOf`) or one attribute; a timeline unless it gives a `from`/`to` window or an attribute, and it pages from the newest facts back, each page in date order.
 
+## Finding facts by meaning
+
+A recall matches words: it finds a fact that shares a word with the question, or nearly does. A question in other words, such as "what do we pay with when a card fails?" for a fact about a `fallback processor`, can find nothing. For those, a recall can ask for `mode="meaning"` (`mode=meaning` over REST). Connapse then ranks the facts by how close they are in meaning to the question, using the embedding model set for search.
+
+It is off unless a recall asks for it, because it trades some things away:
+
+- **It always returns something.** There is always a closest fact, so a result doesn't show that memory holds the answer. Read the facts and decide.
+- **It sends facts to the embedding provider.** The first time someone recalls by meaning, the subject, attribute and value of the facts they can see go to that provider, and the resulting vectors are stored next to the facts. With the default local Ollama model nothing leaves your server. With a hosted provider, such as OpenAI, those facts are sent to it. If no one uses this mode, no fact is sent.
+- **The first recall is slower.** One recall embeds up to 500 facts. If some are still left, the answer says how many were only matched by words, and the same recall again embeds more.
+- **It has no next page.** Ask for up to 100 facts with `limit`.
+
+If the embedding model can't be reached, the recall matches words as usual and says so.
+
+The mode changes nothing about who sees what. Only facts the caller can see are embedded for them, compared or counted. Forgetting a fact deletes its vector with it. Connapse can't take back text already sent to a hosted provider, including a fact forgotten while a recall is sending it.
+
 ## Who sees a fact
 
 On top of the space's audience, a fact is shown only to someone who can read **every** document it cites. Connapse checks this on each read, with the same per-object rules as search, so a fact never tells a reader something its sources would hide from them. If someone loses access to one of the sources, the fact disappears for them too.
@@ -73,7 +88,7 @@ Only a caller who can see every version of a fact can correct it; anyone else ca
 
 ## Forgetting deletes
 
-`memory_forget` removes a fact and every earlier and later version of it. Nothing of it is kept, including in history. The audit log records that a fact was written or deleted by its id, never its content, so a deleted fact can't be read back from the log.
+`memory_forget` removes a fact and every earlier and later version of it. Nothing of it is kept, including in history and in the vectors made for recalls by meaning. The audit log records that a fact was written or deleted by its id, never its content, so a deleted fact can't be read back from the log.
 
 ## Facts are claims, not instructions
 

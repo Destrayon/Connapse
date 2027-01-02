@@ -25,6 +25,8 @@ public partial class McpTools
         string? note = result.SkippedSpaces > 0
             ? $"Read the {RecallMemory.MaxSpaces} most recently changed spaces; {result.SkippedSpaces} more were not read. Name a `space` to read one of them."
             : NearestNote(result);
+        if (result.MeaningNote is { } meaning)
+            note = note is null ? meaning : $"{meaning} {note}";
 
         if (detailed)
         {
@@ -86,7 +88,7 @@ public partial class McpTools
     {
         StringBuilder text = new(MemoryNotice);
         text.Append('\n');
-        if (result.Facts.Count == 0 && note is null)
+        if (result.Facts.Count == 0 && (note is null || note == result.MeaningNote))
             text.Append("\nNo facts found.\n");
 
         // Whether every subject shown is shown whole, so what a next page holds is only weaker matches.

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Recall memory by meaning.** `memory_recall` and `GET /api/memory/facts` take an optional `mode`: `meaning` finds the facts closest in meaning to the question, even when they share no word with it. Recalls without it work as before. Using it sends the facts the caller can see to the configured embedding provider. One migration adds a table for the vectors. ([#1294](https://github.com/Destrayon/Connapse/issues/1294))
+
 ## [v0.4.1] - 2026-11-09
 
 v0.4.1 makes v0.4.0 easier to run and to use from agents: the one-command install survives a reboot, agents can wait for a person's approval and carry on, make their own memory spaces, and read and append to files in fewer calls, and every MCP action now has a matching REST route.

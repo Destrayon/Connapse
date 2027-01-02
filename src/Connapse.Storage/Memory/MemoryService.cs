@@ -23,7 +23,8 @@ public sealed class MemoryService(
     IDocumentAccess access,
     ILinkIndex links,
     IAuditLogger audit,
-    ILogger<MemoryService> logger) : IMemoryService
+    ILogger<MemoryService> logger,
+    MemoryEmbedder? embedder = null) : IMemoryService
 {
     internal const int MaxSources = 20;
 
@@ -169,7 +170,12 @@ public sealed class MemoryService(
             MemoryViewer viewer = query.Containers.Distinct().Count() > 1
                 ? new(caller, await ReadableAsync(await store.CitedSourcesAcrossAsync([.. query.Containers], ct), caller.UserId, ct))
                 : await ViewerAsync(query.Containers[0], query.ChainId, caller, ct);
-            return new MemoryRecall(await ShownAsync(await store.VisibleAsync(query, viewer, limit, ct), ct));
+            if (!query.ByMeaning)
+                return new MemoryRecall(await ShownAsync(await store.VisibleAsync(query, viewer, limit, ct), ct));
+            MemoryClosest? closest = embedder is null ? null : await embedder.ClosestAsync(store, query, viewer, limit, ct);
+            return closest is null
+                ? new MemoryRecall(await ShownAsync(await store.VisibleAsync(query, viewer, limit, ct), ct), MeaningUnavailable: true)
+                : new MemoryRecall(await ShownAsync(closest.Facts, ct), Uncompared: closest.Uncompared);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {

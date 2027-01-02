@@ -10,6 +10,8 @@ using Connapse.Storage.Http;
 using Connapse.Storage.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Connapse.Search.Extensions;
 
@@ -46,6 +48,11 @@ public static class ServiceCollectionExtensions
 
         // Agent memory checks its sources with the same rule as search, so it is wired here, where that rule lives.
         services.AddScoped<UserDocumentAccess>();
+        // The provider is made only when a recall by meaning needs it, so a bad embedding setting can't stop memory working.
+        services.AddScoped(sp => new MemoryEmbedder(
+            sp.GetRequiredService<IEmbeddingProvider>,
+            sp.GetRequiredService<IOptionsMonitor<EmbeddingSettings>>(),
+            sp.GetRequiredService<ILogger<MemoryEmbedder>>()));
         services.AddScoped<IMemoryService>(sp => ActivatorUtilities.CreateInstance<MemoryService>(
             sp, (IDocumentAccess)sp.GetRequiredService<UserDocumentAccess>()));
         services.AddScoped<IMemorySpaceStore>(sp => ActivatorUtilities.CreateInstance<PostgresMemorySpaceStore>(

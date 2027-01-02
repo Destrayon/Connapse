@@ -135,14 +135,17 @@ public static class MemoryFactsEndpoints
             [FromQuery] bool? includeHistory,
             [FromQuery] int? limit,
             [FromQuery] string? cursor,
+            [FromQuery] string? mode,
             [FromServices] RecallMemory recall,
             CancellationToken ct) =>
         {
             if (!MemoryInput.TryDate(asOf, out DateTimeOffset? at))
                 return ApiProblem.BadRequest("asOf must be an ISO 8601 date or time.", field: "asOf");
+            if (MemoryInput.Mode(mode) is not { } how)
+                return ApiProblem.BadRequest("mode must be \"words\" or \"meaning\".", field: "mode");
 
             var recalled = await recall.RecallAsync(Rest(http),
-                new MemoryRecallRequest(space, q, subject, attribute, at, includeHistory ?? false, limit ?? 10, cursor), ct);
+                new MemoryRecallRequest(space, q, subject, attribute, at, includeHistory ?? false, limit ?? 10, cursor, Mode: how), ct);
             return recalled.Succeeded ? Results.Ok(RecallResponse(recalled.Result!)) : OperationProblems.Result(recalled);
         })
         .Produces<MemoryRecallResponse>()
@@ -150,7 +153,7 @@ public static class MemoryFactsEndpoints
         .ProducesProblem(StatusCodes.Status404NotFound)
         .ProducesProblem(StatusCodes.Status503ServiceUnavailable)
         .WithName("memory.recall")
-        .WithDescription("Facts true now, or at asOf, in one space (by id or name) or in every space the caller can see. Reading one space without asOf or attribute pages: pass nextCursor back as cursor. Each fact is shown only when the caller can read every source it cites");
+        .WithDescription("Facts true now, or at asOf, in one space (by id or name) or in every space the caller can see. Reading one space without asOf or attribute pages: pass nextCursor back as cursor. With mode=meaning, q finds the facts closest to it in meaning, by embedding, whatever their words; that read has no next page, always returns the closest facts even when none answers, and note says when facts were matched by words instead. Each fact is shown only when the caller can read every source it cites");
 
         // GET /api/memory/timeline - Facts in date order, as the memory_timeline tool reads them
         group.MapGet("/timeline", async (
@@ -309,7 +312,8 @@ public static class MemoryFactsEndpoints
         recalled.Facts,
         [.. recalled.Spaces.Values.Select(Space).OrderBy(s => s.Name, StringComparer.Ordinal)],
         recalled.SkippedSpaces,
-        recalled.NextCursor);
+        recalled.NextCursor,
+        recalled.MeaningNote);
 
     private static MemorySpaceRef Space(Container space) => new(space.Id, space.Name, space.Audience);
 
@@ -423,6 +427,7 @@ public sealed record MemoryForgottenResponse(int Deleted);
 /// <summary>
 /// The facts recalled, newest or best first; the spaces they are in (match each fact's containerId); how many spaces
 /// an unnamed read left out for being past its limit; and the cursor for the next page of a one-space read.
+/// <paramref name="Note"/> says when a read by meaning matched some or all facts by words instead.
 /// </summary>
 public sealed record MemoryRecallResponse(
-    IReadOnlyList<RecalledFact> Facts, IReadOnlyList<MemorySpaceRef> Spaces, int SkippedSpaces, string? NextCursor);
+    IReadOnlyList<RecalledFact> Facts, IReadOnlyList<MemorySpaceRef> Spaces, int SkippedSpaces, string? NextCursor, string? Note = null);

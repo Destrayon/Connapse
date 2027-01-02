@@ -27,6 +27,7 @@ public class KnowledgeDbContext(DbContextOptions<KnowledgeDbContext> options) : 
     public DbSet<MemoryFactSourceEntity> MemoryFactSources => Set<MemoryFactSourceEntity>();
     public DbSet<MemorySpaceStarEntity> MemorySpaceStars => Set<MemorySpaceStarEntity>();
     public DbSet<MemoryFactHandleEntity> MemoryFactHandles => Set<MemoryFactHandleEntity>();
+    public DbSet<MemoryFactVectorEntity> MemoryFactVectors => Set<MemoryFactVectorEntity>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -51,6 +52,21 @@ public class KnowledgeDbContext(DbContextOptions<KnowledgeDbContext> options) : 
         ConfigureMemory(modelBuilder);
         ConfigureMemorySpaceStars(modelBuilder);
         ConfigureMemoryFactHandles(modelBuilder);
+        ConfigureMemoryFactVectors(modelBuilder);
+    }
+
+    private static void ConfigureMemoryFactVectors(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<MemoryFactVectorEntity>(entity =>
+        {
+            entity.ToTable("memory_fact_vectors");
+            entity.HasKey(e => e.FactId);
+            entity.Property(e => e.FactId).HasColumnName("fact_id").ValueGeneratedNever();
+            entity.Property(e => e.ModelId).HasColumnName("model_id").IsRequired();
+            // No fixed dimensions, as in chunk_vectors, so changing the model needs no schema change.
+            entity.Property(e => e.Embedding).HasColumnName("embedding").HasColumnType("vector").IsRequired();
+            entity.HasOne<MemoryFactEntity>().WithOne().HasForeignKey<MemoryFactVectorEntity>(e => e.FactId).OnDelete(DeleteBehavior.Cascade);
+        });
     }
 
     private static void ConfigureMemoryFactHandles(ModelBuilder modelBuilder)
