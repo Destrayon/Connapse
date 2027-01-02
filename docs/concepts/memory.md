@@ -69,6 +69,8 @@ The mode changes nothing about who sees what. Only facts the caller can see are 
 
 On top of the space's audience, a fact is shown only to someone who can read **every** document it cites. Connapse checks this on each read, with the same per-object rules as search, so a fact never tells a reader something its sources would hide from them. If someone loses access to one of the sources, the fact disappears for them too.
 
+A recall also ranks by the facts you can see alone. Facts hidden from you don't change which results you get or their order.
+
 The same rule applies when writing: an agent can cite only documents it can read, so it can't attach a private document to a fact to make it look supported.
 
 Nobody else can see that a personal space exists. Asking for one by id or name gets the same "not found" as a space that doesn't exist, and admins can't open it either. If Connapse can't check access, for example because a cloud provider doesn't answer, reads show nothing and writes are refused rather than guessing.

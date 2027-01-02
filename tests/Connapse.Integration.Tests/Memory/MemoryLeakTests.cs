@@ -249,13 +249,46 @@ public class MemoryLeakTests(SharedWebAppFixture fixture)
             new(container, ChainId: written.GroupBy(f => f.ChainId).MaxBy(g => g.Count())!.Key, Limit: 100),
         ];
 
+        // What the query finds in a new space that holds copies of only the allowed facts, as the originals' ids.
+        async Task<List<Guid>> InACopyOfAsync(Func<MemoryFact, bool> allowed, MemoryQuery query)
+        {
+            Guid copy = Guid.NewGuid();
+            Dictionary<Guid, Guid> originals = [];
+            await using KnowledgeDbContext db = await factory.CreateDbContextAsync();
+            db.Containers.Add(new ContainerEntity { Id = copy, Name = $"leak-copy-{copy:N}" });
+            foreach (MemoryFact f in (await store.QueryAsync(new MemoryQuery(container, History: true), 0, 1000)).Where(allowed))
+            {
+                Guid id = Guid.NewGuid();
+                originals[id] = f.Id;
+                db.MemoryFacts.Add(new MemoryFactEntity
+                {
+                    Id = id,
+                    ChainId = id,
+                    ContainerId = copy,
+                    Subject = f.Subject,
+                    Attribute = f.Attribute,
+                    Value = f.Value,
+                    Reason = f.Reason,
+                    ValidFrom = f.ValidFrom,
+                    ValidTo = f.ValidTo,
+                    RecordedAt = f.RecordedAt,
+                    SupersededAt = f.SupersededAt,
+                    Scope = (short)f.Scope,
+                });
+            }
+            await db.SaveChangesAsync();
+            return [.. (await store.QueryAsync(query with { ContainerId = copy }, 0, query.Limit)).Select(f => originals[f.Id])];
+        }
+
         int shown = 0;
         foreach (Guid user in users)
         {
             foreach (MemoryQuery query in queries)
             {
-                IReadOnlyList<MemoryFact> all = await store.QueryAsync(query, 0, 1000);
-                List<Guid> expected = [.. all.Where(f => Allowed(f, user)).Take(query.Limit).Select(f => f.Id)];
+                // Words rank by the facts the user may see alone, so a search is judged against a space that holds no others.
+                List<Guid> expected = query.Text is null
+                    ? [.. (await store.QueryAsync(query, 0, 1000)).Where(f => Allowed(f, user)).Take(query.Limit).Select(f => f.Id)]
+                    : await InACopyOfAsync(f => Allowed(f, user), query);
 
                 MemoryRecall recall = await service.RecallAsync(query, new MemoryCaller(user, null, null));
 
