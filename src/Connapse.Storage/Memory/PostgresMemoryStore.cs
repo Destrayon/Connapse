@@ -201,18 +201,14 @@ public sealed partial class PostgresMemoryStore(IDbContextFactory<KnowledgeDbCon
     private async Task<IReadOnlyList<MemoryFact>> QueryAsync(MemoryQuery query, MemoryViewer? viewer, int skip, int take, CancellationToken ct)
     {
         await using KnowledgeDbContext context = await contextFactory.CreateDbContextAsync(ct);
-        return [.. (await RankedAsync(context, query, Matching(context, query, viewer), skip, take, ct)).Select(ToFact)];
+        return [.. (await RankedAsync(context, query, Matching(context, query, viewer),
+            Seen(context, [.. query.Containers.Distinct()], viewer), skip, take, ct)).Select(ToFact)];
     }
 
     /// <summary>The facts <paramref name="query"/>'s filters keep, whatever its text, of those <paramref name="viewer"/> can see (all when null).</summary>
     private IQueryable<MemoryFactEntity> Matching(KnowledgeDbContext context, MemoryQuery query, MemoryViewer? viewer)
     {
-        Guid[] containers = [.. query.Containers.Distinct()];
-        IQueryable<MemoryFactEntity> rows = containers.Length == 1
-            ? context.MemoryFacts.AsNoTracking().Where(f => f.ContainerId == containers[0])
-            : context.MemoryFacts.AsNoTracking().Where(f => containers.Contains(f.ContainerId));
-        if (viewer is not null)
-            rows = VisibleTo(rows, viewer);
+        IQueryable<MemoryFactEntity> rows = Seen(context, [.. query.Containers.Distinct()], viewer);
 
         if (!string.IsNullOrWhiteSpace(query.Subject))
         {
@@ -247,17 +243,20 @@ public sealed partial class PostgresMemoryStore(IDbContextFactory<KnowledgeDbCon
 
     private static bool AllVersions(MemoryQuery query) => query.History || query.ChainId is not null;
 
-    /// <summary>One page of <paramref name="rows"/>, with their sources, in the order the words of <paramref name="query"/>'s text give.</summary>
+    /// <summary>
+    /// One page of <paramref name="rows"/>, with their sources, in the order the words of <paramref name="query"/>'s text
+    /// give, counted over <paramref name="counted"/>: only facts the caller can see, so no other fact moves the order.
+    /// </summary>
     private static async Task<List<MemoryFactEntity>> RankedAsync(
-        KnowledgeDbContext context, MemoryQuery query, IQueryable<MemoryFactEntity> rows, int skip, int take, CancellationToken ct,
-        Guid[]? counted = null)
+        KnowledgeDbContext context, MemoryQuery query, IQueryable<MemoryFactEntity> rows, IQueryable<MemoryFactEntity> counted,
+        int skip, int take, CancellationToken ct)
     {
         Guid[] containers = [.. query.Containers.Distinct()];
         IReadOnlyList<string> words = QueryWords(query.Text);
         if (containers.Length > 1 && words.Count > 0)
-            return await RankedAcrossAsync(context, rows, containers, words, skip, take, counted, ct);
+            return await RankedAcrossAsync(context, rows, counted, words, skip, take, ct);
 
-        string? terms = TsQuery(await DistinctiveWordsAsync(context, containers[0], words, ct));
+        string? terms = TsQuery(await DistinctiveWordsAsync(context, counted, words, ct));
         IQueryable<MemoryFactEntity> ordered;
         if (terms is null)
         {
@@ -311,25 +310,15 @@ public sealed partial class PostgresMemoryStore(IDbContextFactory<KnowledgeDbCon
         string.IsNullOrWhiteSpace(text) ? [] : [.. Words().Matches(text).Select(m => m.Value.ToLowerInvariant()).Distinct().Take(32)];
 
     /// <summary>
-    /// The words that tell this container's facts apart. ts_rank has no inverse document frequency, so a word in most
+    /// The words that tell one container's <paramref name="counted"/> facts apart. ts_rank has no inverse document frequency, so a word in most
     /// facts (the project every fact is about, a ticket prefix) would outrank the one word that picks the fact; such
     /// words are left out when the container has enough facts to tell, unless that would leave nothing.
     /// </summary>
     private static async Task<IReadOnlyList<string>> DistinctiveWordsAsync(
-        KnowledgeDbContext context, Guid containerId, IReadOnlyList<string> words, CancellationToken ct)
-    {
-        if (words.Count < 2)
-            return words;
-        string[] all = [.. words];
-        List<WordCount> counts = await context.Database.SqlQuery<WordCount>($"""
-            SELECT w AS "Word",
-                   (SELECT count(*)::int FROM memory_facts f
-                     WHERE f.container_id = {containerId} AND f.search_vector @@ to_tsquery('english', w)) AS "Matches",
-                   (SELECT count(*)::int FROM memory_facts f WHERE f.container_id = {containerId}) AS "Facts"
-            FROM unnest({all}) AS w
-            """).ToListAsync(ct);
-        return Distinctive(words, counts);
-    }
+        KnowledgeDbContext context, IQueryable<MemoryFactEntity> counted, IReadOnlyList<string> words, CancellationToken ct) =>
+        words.Count < 2 ? words
+            : Distinctive(words, [.. (await CountTermsAsync(context, counted, words, prefixes: false, ct))
+                .Select(c => new WordCount { Word = c.Word, Matches = c.Matches, Facts = c.Facts })]);
 
     /// <summary><see cref="DistinctiveWordsAsync"/>'s choice, from each word's count of matching facts in one container.</summary>
     internal static IReadOnlyList<string> Distinctive(IReadOnlyList<string> words, IReadOnlyList<WordCount> counts)
@@ -360,23 +349,13 @@ public sealed partial class PostgresMemoryStore(IDbContextFactory<KnowledgeDbCon
     /// One statement ranks every container, each with its own words, so the page is read from one snapshot.
     /// </summary>
     private static async Task<List<MemoryFactEntity>> RankedAcrossAsync(KnowledgeDbContext context,
-        IQueryable<MemoryFactEntity> rows, Guid[] containers, IReadOnlyList<string> words, int skip, int take, Guid[]? counted, CancellationToken ct)
+        IQueryable<MemoryFactEntity> rows, IQueryable<MemoryFactEntity> counted, IReadOnlyList<string> words, int skip, int take, CancellationToken ct)
     {
-        bool every = counted is null;
-        Guid[] only = counted ?? [];
-        string[] all = [.. words];
         // One pass over the containers' facts: for each word, how many facts it matches in each container, and how many facts there are.
-        List<ContainerWordCount> counts = await context.Database.SqlQuery<ContainerWordCount>($"""
-            SELECT f.container_id AS "Container", w.word AS "Word",
-                count(*) FILTER (WHERE f.search_vector @@ w.query)::int AS "Matches", count(*)::int AS "Facts"
-            FROM memory_facts f
-            CROSS JOIN (SELECT DISTINCT word, to_tsquery('english', word) AS query FROM unnest({all}) AS word) w
-            WHERE f.container_id = ANY({containers}) AND ({every} OR f.id = ANY({only}))
-            GROUP BY f.container_id, w.word
-            """).ToListAsync(ct);
+        List<TermCount> counts = await CountTermsAsync(context, counted, words, prefixes: false, ct);
 
         List<(Guid Container, string Terms, int About)> plans = [];
-        foreach (IGrouping<Guid, ContainerWordCount> container in counts.GroupBy(c => c.Container))
+        foreach (IGrouping<Guid, TermCount> container in counts.GroupBy(c => c.Container))
         {
             List<WordCount> perWord = [.. words.Select(w => new WordCount
             {
@@ -439,14 +418,6 @@ public sealed partial class PostgresMemoryStore(IDbContextFactory<KnowledgeDbCon
         public MemoryFactEntity Fact { get; init; } = null!;
         public string Terms { get; init; } = "";
         public int About { get; init; }
-    }
-
-    private sealed class ContainerWordCount
-    {
-        public Guid Container { get; init; }
-        public string Word { get; init; } = "";
-        public int Matches { get; init; }
-        public int Facts { get; init; }
     }
 
     [GeneratedRegex(@"[\p{L}\p{N}]+")]

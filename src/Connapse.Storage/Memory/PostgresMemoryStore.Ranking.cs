@@ -3,10 +3,11 @@ using Connapse.Core.Utilities;
 using Connapse.Storage.Data;
 using Connapse.Storage.Data.Entities;
 using Microsoft.EntityFrameworkCore;
+using NpgsqlTypes;
 
 namespace Connapse.Storage.Memory;
 
-// Relevance for a recall of one space. Each query word weighs by how rare it is among the space's current facts
+// Relevance for a recall of one space. Each query word weighs by how rare it is among the current facts the caller can see
 // (inverse document frequency), so the one word that picks a fact outranks a word most facts share. A word that matches
 // no fact is tried as a prefix ("Postgres" finds "PostgreSQL"), then against the space's words by trigram similarity
 // ("PostgreSQL" finds "Postgres"); those matches weigh less than a whole-word match. The subjects that match best bring
@@ -42,20 +43,22 @@ public sealed partial class PostgresMemoryStore
 
     /// <summary>
     /// The plan for <paramref name="text"/> in one container, or null when it has no words. <paramref name="rows"/> are
-    /// the facts the caller may see, which decide the subjects that bring their other facts. With <paramref name="counted"/>, only those facts
-    /// are counted and searched for similar words, so no other fact can move the ranking; without it, all the space's are.
+    /// the facts that may be returned, which decide the subjects that bring their other facts. <paramref name="counted"/>
+    /// are the facts the words are counted over and compared with. Both hold only facts the caller can see, so no other
+    /// fact can move the ranking.
     /// </summary>
     private static async Task<SearchPlan?> PlanAsync(
-        KnowledgeDbContext context, Guid containerId, IQueryable<MemoryFactEntity> rows, string? text, DateTimeOffset now, CancellationToken ct,
-        Guid[]? counted = null)
+        KnowledgeDbContext context, IQueryable<MemoryFactEntity> rows, IQueryable<MemoryFactEntity> counted, string? text,
+        DateTimeOffset now, CancellationToken ct)
     {
         IReadOnlyList<string> words = QueryWords(text);
         if (words.Count == 0)
             return null;
-        List<TermCount> counts = await CountTermsAsync(context, containerId, words, counted, ct);
+        counted = counted.Where(f => f.SupersededAt == null);
+        List<TermCount> counts = await CountTermsAsync(context, counted, words, prefixes: true, ct);
         List<SearchTerm> terms = Terms(words, counts, out List<string> unmatched);
         if (unmatched.Count > 0)
-            terms.AddRange(await SimilarTermsAsync(context, containerId, unmatched, counted, ct));
+            terms.AddRange(await SimilarTermsAsync(context, counted, unmatched, ct));
 
         // A word most facts share still ranks (with little weight) but no longer decides what matches, as before.
         HashSet<string> matching = [.. Distinctive(words, [.. counts.Select(c => new WordCount { Word = c.Word, Matches = c.Matches, Facts = c.Facts })])];
@@ -113,52 +116,58 @@ public sealed partial class PostgresMemoryStore
         (float)Math.Log(1 + (facts - matches + 0.5) / (matches + 0.5));
 
     /// <summary>
-    /// For each word, how many current facts match it as a word and as a prefix, and whether it is a stop word. One pass
-    /// over the space's current facts, with each word's query built once.
+    /// For each container of <paramref name="counted"/> and each word, how many of those facts match it as a word and, with
+    /// <paramref name="prefixes"/>, as a prefix, and whether it is a stop word. One pass over the facts, with each word's
+    /// query built once. A container with no such facts has no rows.
     /// </summary>
     private static async Task<List<TermCount>> CountTermsAsync(
-        KnowledgeDbContext context, Guid containerId, IReadOnlyList<string> words, Guid[]? counted, CancellationToken ct)
+        KnowledgeDbContext context, IQueryable<MemoryFactEntity> counted, IReadOnlyList<string> words, bool prefixes, CancellationToken ct)
     {
-        bool every = counted is null;
-        Guid[] only = counted ?? [];
         string[] all = [.. words];
-        int minLength = MinPartialLength;
-        return await context.Database.SqlQuery<TermCount>($"""
-            WITH w AS MATERIALIZED (
-                SELECT word, to_tsquery('english', word) AS q,
-                       CASE WHEN length(word) >= {minLength} THEN to_tsquery('english', word || ':*') END AS p
-                FROM unnest({all}) AS word)
-            SELECT w.word AS "Word", numnode(w.q) = 0 AS "Stop",
-                   count(f.id) FILTER (WHERE f.search_vector @@ w.q)::int AS "Matches",
-                   count(f.id) FILTER (WHERE w.p IS NOT NULL AND f.search_vector @@ w.p)::int AS "PrefixMatches",
-                   count(f.id)::int AS "Facts"
-            FROM w LEFT JOIN memory_facts f ON f.container_id = {containerId} AND f.superseded_at IS NULL
-                AND ({every} OR f.id = ANY({only}))
-            GROUP BY w.word, w.q
-            """).ToListAsync(ct);
+        int minLength = prefixes ? MinPartialLength : int.MaxValue;
+        // Materialized, so each word's tsqueries are built once: inlined, or read again for each fact, they are built per fact.
+        IQueryable<QueryWord> queries = context.Database.SqlQuery<QueryWord>($"""
+            SELECT * FROM (
+                WITH w AS MATERIALIZED (
+                    SELECT word AS "Word", to_tsquery('english', word) AS "Whole", numnode(to_tsquery('english', word)) = 0 AS "Stop",
+                           CASE WHEN length(word) >= {minLength} THEN to_tsquery('english', word || ':*') END AS "Start"
+                    FROM unnest({all}) AS word)
+                SELECT * FROM w) AS words
+            """);
+        return await counted
+            .SelectMany(f => queries, (f, w) => new { f.ContainerId, f.SearchVector, w.Word, w.Stop, w.Whole, w.Start })
+            .GroupBy(m => new { m.ContainerId, m.Word, m.Stop })
+            .Select(g => new TermCount
+            {
+                Container = g.Key.ContainerId,
+                Word = g.Key.Word,
+                Stop = g.Key.Stop,
+                Matches = g.Count(m => m.SearchVector.Matches(m.Whole)),
+                PrefixMatches = g.Count(m => m.Start != null && m.SearchVector.Matches(m.Start)),
+                Facts = g.Count(),
+            })
+            .ToListAsync(ct);
     }
 
     /// <summary>
-    /// The space's words most like each unmatched word, at most two per word, weighted as partial matches. The space's
-    /// words are its facts' lexemes, which hold only letters and digits since punctuation became spaces before parsing.
+    /// The counted facts' words most like each unmatched word, at most two per word, weighted as partial matches. Their
+    /// words are their lexemes, which hold only letters and digits since punctuation became spaces before parsing.
     /// </summary>
     private static async Task<List<SearchTerm>> SimilarTermsAsync(
-        KnowledgeDbContext context, Guid containerId, IReadOnlyList<string> unmatched, Guid[]? counted, CancellationToken ct)
+        KnowledgeDbContext context, IQueryable<MemoryFactEntity> counted, IReadOnlyList<string> unmatched, CancellationToken ct)
     {
-        bool every = counted is null;
-        Guid[] only = counted ?? [];
+        Guid[] ids = await counted.Select(f => f.Id).ToArrayAsync(ct);
         int minLength = MinPartialLength;
         List<string> lexemes = await context.Database.SqlQuery<string>($"""
             SELECT DISTINCT u.lexeme AS "Value"
             FROM memory_facts f, unnest(f.search_vector) AS u
-            WHERE f.container_id = {containerId} AND f.superseded_at IS NULL AND length(u.lexeme) >= {minLength}
-              AND ({every} OR f.id = ANY({only}))
+            WHERE f.id = ANY({ids}) AND length(u.lexeme) >= {minLength}
             """).ToListAsync(ct);
         List<string> chosen = [.. unmatched.SelectMany(w => Similar(w, lexemes)).Distinct(StringComparer.Ordinal)];
         if (chosen.Count == 0)
             return [];
-        List<TermCount> counts = await CountTermsAsync(context, containerId, chosen, counted, ct);
-        return [.. counts.Where(c => c.Matches > 0).Select(c => new SearchTerm(c.Word, Idf(c.Facts, c.Matches) * PartialWeight))];
+        List<TermCount> counts = await CountTermsAsync(context, counted, chosen, prefixes: false, ct);
+        return [.. counts.Where(c => c.Matches > 0).OrderBy(c => c.Word, StringComparer.Ordinal).Select(c => new SearchTerm(c.Word, Idf(c.Facts, c.Matches) * PartialWeight))];
     }
 
     /// <summary>Up to two of <paramref name="candidates"/> at least <see cref="TrigramThreshold"/> similar to the word, most similar first.</summary>
@@ -166,9 +175,9 @@ public sealed partial class PostgresMemoryStore
     {
         HashSet<string> mine = Trigrams.Of(word);
         return candidates
-            .Where(c => QueryWords(c).Count == 1 && QueryWords(c)[0] == c)
             .Select(c => (Word: c, Score: Trigrams.Similarity(mine, Trigrams.Of(c))))
             .Where(c => c.Score >= TrigramThreshold && c.Word != word)
+            .Where(c => QueryWords(c.Word) is [string only] && only == c.Word)
             .OrderByDescending(c => c.Score).ThenBy(c => c.Word, StringComparer.Ordinal)
             .Take(2)
             .Select(c => c.Word);
@@ -250,8 +259,18 @@ public sealed partial class PostgresMemoryStore
             bound.TryGetValue(node, out Expression? value) ? value : node;
     }
 
+    /// <summary>A question's word as the tsqueries that match it whole and, when it is long enough, as a prefix.</summary>
+    private sealed class QueryWord
+    {
+        public string Word { get; init; } = "";
+        public bool Stop { get; init; }
+        public NpgsqlTsQuery Whole { get; init; } = null!;
+        public NpgsqlTsQuery? Start { get; init; }
+    }
+
     internal sealed class TermCount
     {
+        public Guid Container { get; init; }
         public string Word { get; init; } = "";
         public bool Stop { get; init; }
         public int Matches { get; init; }
