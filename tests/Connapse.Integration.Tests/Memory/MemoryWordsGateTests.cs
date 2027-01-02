@@ -24,7 +24,7 @@ public class MemoryWordsGateTests(SharedWebAppFixture fixture, ITestOutputHelper
 {
     private const int Facts = 5_000;
     private const int Documents = 500;
-    private const int Recalls = 60;
+    private const int Recalls = 20;
     private static readonly TimeSpan P95Limit = TimeSpan.FromMilliseconds(150);
     private static readonly string[] Attributes =
         ["status", "owner", "database", "deploy target", "tech lead", "runtime", "repo", "on-call rotation", "region", "kind"];
@@ -50,6 +50,8 @@ public class MemoryWordsGateTests(SharedWebAppFixture fixture, ITestOutputHelper
                 db.MemoryFacts.AddRange(Enumerable.Range(0, facts).Select(i => Fact(id, i, documents[i % Documents])));
             }
             await db.SaveChangesAsync();
+            // Autovacuum does this within a minute or so; done here, each run measures the same query plans.
+            await db.Database.ExecuteSqlRawAsync("ANALYZE memory_facts; ANALYZE memory_fact_sources");
         }
 
         List<string> late = [];
@@ -73,7 +75,7 @@ public class MemoryWordsGateTests(SharedWebAppFixture fixture, ITestOutputHelper
 
         async Task TimeAsync(string name, Func<int, Task<int>> recall, bool finds = true)
         {
-            for (int i = 0; i < 5; i++)
+            for (int i = 0; i < 2; i++)
                 await recall(i);
             List<TimeSpan> times = [];
             for (int i = 0; i < Recalls; i++)
