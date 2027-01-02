@@ -362,6 +362,28 @@ once, as typed: a session hook, the REST API, the Memory page. So the retrieval 
 
 A failed bar is not changed. The mode is then redesigned and judged on a new set, or dropped.
 
+## A search counts only what its caller can see (CON-373)
+
+Written on 2027-01-02, before the change and before any run of it. A search by words weighs each word by how many of
+a space's facts hold it, and picks its prefix and similar-word matches the same way. Those counts must cover only the
+facts the caller can see.
+
+- **Passes** only when all hold:
+  1. **Hidden facts change nothing.** For a caller who can't see them, adding facts that cite an unreadable document, or
+     that are personal to someone else, leaves the results, their order, their ranks and the count the same. Tests
+     cover one space and several, a whole word, a prefix, a similar word, a word most facts share, and history. A test
+     with random facts and questions compares a space that holds hidden facts with a copy that doesn't.
+  2. **Nothing moves for a caller who sees every fact.** The retrieval arm gives every question the same rank as
+     `eval/baselines/*-recall-default-2027-01-01.json`, on all five sets (`memory-agent`, `memory-agent-sealed-1` to
+     `-3` and `memory-meaning-1`). One different rank fails.
+  3. **Recall by meaning does not move either**: the same check against `*-recall-meaning-2027-01-01.json`.
+  4. **Speed at 5,000 facts.** A recall by words takes under 150 ms at p95, the limit memory's speed gate already has,
+     for a caller who sees every fact and one who sees half, in one space and across several, with words that match and
+     words that match nothing. Recall by meaning stays under its 300 ms.
+- **Reported, not gated:** the same times before the change, and the 50,000-fact load test's two search rows against
+  their 300 ms target.
+- **Fixed before the run:** these thresholds. A change after the first run is a new bar, written down with the reason.
+
 ## Baselines
 
 Recorded on 2026-10-24 with the `hybrid` config (nomic-embed-text through Ollama, reranker off) from the commit

@@ -63,9 +63,19 @@ public sealed partial class PostgresMemoryStore
         return rows.Where(f => f.Scope == team);
     }
 
+    /// <summary>The containers' facts that <paramref name="viewer"/> can see (all when null), whatever their state.</summary>
+    private static IQueryable<MemoryFactEntity> Seen(KnowledgeDbContext context, Guid[] containers, MemoryViewer? viewer)
+    {
+        Guid only = containers.Length == 1 ? containers[0] : Guid.Empty;
+        IQueryable<MemoryFactEntity> rows = containers.Length == 1
+            ? context.MemoryFacts.AsNoTracking().Where(f => f.ContainerId == only)
+            : context.MemoryFacts.AsNoTracking().Where(f => containers.Contains(f.ContainerId));
+        return viewer is null ? rows : VisibleTo(rows, viewer);
+    }
+
     private IQueryable<MemoryFactEntity> Filtered(KnowledgeDbContext context, Guid containerId, MemoryFactFilter filter, MemoryViewer viewer)
     {
-        IQueryable<MemoryFactEntity> rows = VisibleTo(context.MemoryFacts.AsNoTracking().Where(f => f.ContainerId == containerId), viewer);
+        IQueryable<MemoryFactEntity> rows = Seen(context, [containerId], viewer);
         if (!string.IsNullOrWhiteSpace(filter.Subject))
         {
             string subject = ExactILike(filter.Subject.Trim());
@@ -93,11 +103,12 @@ public sealed partial class PostgresMemoryStore
     /// <summary>
     /// The search a list matches and ranks by, from the cursor's words when paging on, else the text's. A cursor carries
     /// the words alone and the plan is rebuilt from them, since a client can send any cursor and to_tsquery fails on
-    /// malformed syntax; over the same facts the rebuilt plan ranks as the first page did.
+    /// malformed syntax; over the same facts the rebuilt plan ranks as the first page did. The words are counted over
+    /// every fact the viewer can see in the container, whatever the filter.
     /// </summary>
     private Task<SearchPlan?> TermsAsync(KnowledgeDbContext context, Guid containerId, IQueryable<MemoryFactEntity> rows,
-        MemoryFactFilter filter, MemoryFactKey? after, CancellationToken ct) =>
-        PlanAsync(context, containerId, rows, after?.Terms ?? filter.Text, clock.GetUtcNow(), ct);
+        MemoryFactFilter filter, MemoryFactKey? after, MemoryViewer viewer, CancellationToken ct) =>
+        PlanAsync(context, rows, Seen(context, [containerId], viewer), after?.Terms ?? filter.Text, clock.GetUtcNow(), ct);
 
     public async Task<IReadOnlyList<MemoryListedFact>> PageAsync(
         Guid containerId, MemoryFactFilter filter, MemoryFactSort sort, MemoryFactKey? after, int take, MemoryViewer viewer,
@@ -105,7 +116,7 @@ public sealed partial class PostgresMemoryStore
     {
         await using KnowledgeDbContext context = await contextFactory.CreateDbContextAsync(ct);
         IQueryable<MemoryFactEntity> rows = Filtered(context, containerId, filter, viewer);
-        SearchPlan? plan = await TermsAsync(context, containerId, rows, filter, after, ct);
+        SearchPlan? plan = await TermsAsync(context, containerId, rows, filter, after, viewer, ct);
         if (plan is not null)
             rows = rows.Where(plan.Where);
         else if (sort == MemoryFactSort.Relevance)
@@ -196,7 +207,7 @@ public sealed partial class PostgresMemoryStore
         long started = clock.GetTimestamp();
         await using KnowledgeDbContext context = await contextFactory.CreateDbContextAsync(ct);
         IQueryable<MemoryFactEntity> rows = Filtered(context, containerId, filter, viewer);
-        SearchPlan? plan = await TermsAsync(context, containerId, rows, filter, null, ct);
+        SearchPlan? plan = await TermsAsync(context, containerId, rows, filter, null, viewer, ct);
         long most = long.MaxValue;
         if (plan is not null)
         {
